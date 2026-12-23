@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -15,7 +17,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--https-port", type=int, default=None, help="порт локального HTTPS-моста для датчика (по умолчанию 27342)")
     parser.add_argument("--no-server", action="store_true", help="не запускать локальный мост")
     parser.add_argument("--screenshot", metavar="PATH", help=argparse.SUPPRESS)
+    parser.add_argument("--install-sensor", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--install-result", metavar="PATH", help=argparse.SUPPRESS)
+    parser.add_argument("--deadlock-dir", metavar="PATH", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    if args.install_sensor:
+        from .sensor_install import install_sensor
+
+        result = install_sensor(deadlock_dir=args.deadlock_dir)
+        if args.install_result:
+            try:
+                Path(args.install_result).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+        elif sys.stdout is not None:
+            print(result.get("message") or "")
+        return 0 if result.get("ok") else 1
 
     try:
         from PySide6.QtCore import QTimer

@@ -6,10 +6,13 @@ from typing import Any
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -19,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import config, present, settings as settings_store
+from .. import config, present, sensor_install, settings as settings_store
 from ..core import Core, visible_entries
 from . import theme
 from .widgets import MatchListWidget, PlayerCard, clear_layout, make_dot, repolish
@@ -31,8 +34,8 @@ PAGE_EMPTY = 3
 PAGE_RESULTS = 4
 
 STEPS = (
-    "Запустите Deadlock. Датчик WhoSensor.vpk ставится один раз — инструкция в README.",
-    "В матче откройте табло (Tab). Датчик прочитает имена, account id и команду игроков.",
+    "Нажмите «Установить датчик в Deadlock» — приложение само положит датчик в игру и настроит gameinfo.gi (Deadlock должен быть закрыт).",
+    "Запустите Deadlock. В матче откройте табло (Tab). Датчик прочитает имена, account id и команду игроков.",
     "Приложение сверит состав с историей матчей и покажет, с кем вы уже играли и как прошёл последний общий матч.",
 )
 
@@ -240,7 +243,18 @@ class MainWindow(QMainWindow):
         self._wait_sub.setObjectName("SubTitle")
         layout.addSpacing(8)
         layout.addWidget(centered_wrapped(self._wait_sub, 540))
-        layout.addSpacing(24)
+        layout.addSpacing(16)
+
+        self.install_btn = QPushButton("Установить датчик в Deadlock")
+        self.install_btn.setObjectName("PrimaryButton")
+        self.install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.install_btn.setToolTip(
+            "Скопировать датчик в папку Deadlock и включить addons в gameinfo.gi. "
+            "Перед установкой полностью закройте игру."
+        )
+        self.install_btn.clicked.connect(self._on_install_sensor)
+        layout.addWidget(self.install_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(18)
 
         box = QFrame()
         box.setObjectName("PanelBox")
@@ -532,14 +546,15 @@ class MainWindow(QMainWindow):
             page = PAGE_WAITING
 
         self.refresh_btn.setEnabled(has_roster and page in (PAGE_RESULTS, PAGE_EMPTY, PAGE_ERROR))
+        self.install_btn.setVisible(not self.demo and page == PAGE_WAITING and not online)
 
         count = len(players)
         self._wait_sub.setText(
             "Датчик на связи. Запустите матч в Deadlock и откройте табло (Tab) \u2014 "
             "приложение прочитает состав и покажет знакомых."
             if online
-            else "Датчик не найден. Запустите Deadlock с установленным WhoSensor.vpk \u2014 "
-            "как установить, описано в README."
+            else "Датчик не найден. Нажмите «Установить датчик в Deadlock» \u2014 приложение "
+            "само положит его в игру и настроит gameinfo.gi (Deadlock должен быть закрыт)."
         )
         if page == PAGE_LOADING:
             self._loading_sub.setText(
@@ -642,6 +657,54 @@ class MainWindow(QMainWindow):
             self.scroll.verticalScrollBar().setValue(0)
 
     # ---- actions ------------------------------------------------------------
+
+    @staticmethod
+    def _run_sensor_install(deadlock_dir: Any) -> dict[str, Any]:
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
+        try:
+            return sensor_install.install_sensor(deadlock_dir)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _on_install_sensor(self) -> None:
+        if self.demo:
+            return
+        result = self._run_sensor_install(self._settings.get("deadlock_dir") or None)
+        if not result.get("ok") and result.get("error") == "deadlock_not_found":
+            directory = QFileDialog.getExistingDirectory(self, "Укажите папку Deadlock", "")
+            if not directory:
+                return
+            root = sensor_install.normalize_deadlock_dir(directory)
+            if root is None:
+                QMessageBox.warning(
+                    self,
+                    "Установка датчика",
+                    "В выбранной папке не найден Deadlock (нужен файл game\\citadel\\gameinfo.gi).",
+                )
+                return
+            self._settings["deadlock_dir"] = str(root)
+            settings_store.save(self._settings)
+            result = self._run_sensor_install(root)
+        if not result.get("ok") and result.get("need_elevation"):
+            directory = result.get("deadlock_dir") or self._settings.get("deadlock_dir") or None
+            result = sensor_install.run_elevated_install(directory)
+
+        if result.get("ok"):
+            if result.get("deadlock_dir"):
+                self._settings["deadlock_dir"] = str(result["deadlock_dir"])
+                settings_store.save(self._settings)
+            text = str(result.get("message") or "Датчик установлен.")
+            if result.get("warning"):
+                text += "\n\n" + str(result["warning"])
+            text += "\n\nЗапустите Deadlock и один раз откройте табло (Tab) в матче."
+            QMessageBox.information(self, "Установка датчика", text)
+            return
+        QMessageBox.warning(
+            self,
+            "Установка датчика",
+            str(result.get("message") or "Не удалось установить датчик."),
+        )
 
     def _on_refresh(self) -> None:
         self.core.force_refresh()

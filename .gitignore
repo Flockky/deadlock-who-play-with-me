@@ -6,3 +6,5 @@ repo-src/
 backup/
 *.tmp
 .venv/
+dist/DeadlockTeammates.exe
+*.dt-tmp

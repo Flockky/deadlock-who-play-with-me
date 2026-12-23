@@ -55,7 +55,21 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
-        if length <= 0 or length > config.MAX_BODY_BYTES:
+        if length <= 0:
+            return None
+        if length > config.MAX_BODY_BYTES:
+            # Drain a bounded amount before answering 400: otherwise Windows may
+            # reset the loopback connection while the client is still sending and
+            # the client never sees the response.
+            remaining = min(length, config.MAX_BODY_BYTES + 64 * 1024)
+            while remaining > 0:
+                try:
+                    chunk = self.rfile.read(min(remaining, 64 * 1024))
+                except (ConnectionError, OSError):
+                    break
+                if not chunk:
+                    break
+                remaining -= len(chunk)
             return None
         try:
             raw = self.rfile.read(length)

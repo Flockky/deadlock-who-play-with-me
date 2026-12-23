@@ -227,6 +227,39 @@ def column_ids(window, side: str) -> list[str]:
 
 
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class SensorInstallButtonTests(unittest.TestCase):
+    def test_install_button_is_visible_when_sensor_is_offline(self) -> None:
+        from app.core import Core
+        from app.demo import DemoService
+        from app.ui.main_window import MainWindow
+
+        core = Core(DemoService())
+        window = MainWindow(core, demo=False)
+        self.addCleanup(close_window, window)
+        window._closing = True  # close_window() sets this; prevent timer callbacks while hidden
+        window._closing = False
+        try:
+            self.assertEqual(window.stack.currentIndex(), 0)  # waiting page
+            self.assertFalse(window.install_btn.isHidden())
+            self.assertEqual(window.install_btn.text(), "Установить датчик в Deadlock")
+
+            core.handle_hello()  # sensor is online, waiting for a roster
+            window.refresh()
+            self.assertEqual(window.stack.currentIndex(), 0)
+            self.assertTrue(window.install_btn.isHidden())
+        finally:
+            window._closing = True
+
+    def test_install_button_is_hidden_in_demo(self) -> None:
+        window = make_window()
+        self.addCleanup(close_window, window)
+        try:
+            self.assertTrue(window.install_btn.isHidden())
+        finally:
+            window._closing = True
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class TwoColumnLayoutTests(unittest.TestCase):
     def test_demo_cards_split_into_team_columns_preserving_order(self) -> None:
         from PySide6.QtWidgets import QLabel
