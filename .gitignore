@@ -3,5 +3,6 @@ __pycache__/
 build/
 tools/
 repo-src/
+backup/
 *.tmp
 .venv/
