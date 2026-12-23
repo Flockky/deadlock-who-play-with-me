@@ -1,0 +1,6 @@
+"AddonInfo"
+{
+	addonversion "1.0"
+	addontitle "Who Sensor"
+	addonauthor "Deadlock Teammates"
+}

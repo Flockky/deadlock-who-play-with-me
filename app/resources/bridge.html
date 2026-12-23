@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WHO bridge</title>
+<style>
+  body { font: 12px sans-serif; color: #ddd; background: #111; padding: 6px; }
+</style>
+</head>
+<body>
+<span id="s">WHO bridge</span>
+<script>
+(function () {
+  "use strict";
+
+  // The sensor mod opens this page inside Deadlock's hidden HTML panel and passes
+  // the current roster in the URL hash. Because this page is served by the local
+  // app, posting the roster is a same-origin request (no CORS issues).
+  // document.title is the return channel to the mod (Panorama "HTMLTitle" event):
+  //   WHO|ready - the app has the latest roster
+  //   WHO|need  - the app (re)started and needs the roster again
+
+  var lastHash = "";
+  var helloBusy = false;
+
+  function setTitle(value) {
+    try {
+      if (document.title !== value) document.title = value;
+    } catch (e) { }
+  }
+
+  function parseHash() {
+    try {
+      var h = location.hash ? location.hash.slice(1) : "";
+      if (!h) return null;
+      return JSON.parse(decodeURIComponent(h));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+      cache: "no-store",
+      credentials: "omit"
+    });
+  }
+
+  function sendRoster(payload) {
+    if (!payload) return;
+    post("/api/roster", payload).then(function (r) {
+      if (r && r.ok) setTitle("WHO|ready");
+    }).catch(function () { });
+  }
+
+  function onHash() {
+    var cur = location.hash || "";
+    if (!cur || cur === lastHash) return;
+    lastHash = cur;
+    var payload = parseHash();
+    if (payload) sendRoster(payload);
+  }
+
+  function hello() {
+    if (helloBusy) return;
+    helloBusy = true;
+    post("/api/hello", {}).then(function (r) {
+      if (!r || !r.ok) throw new Error("hello");
+      return r.json();
+    }).then(function (j) {
+      if (!j || !j.ok) return;
+      if (j.need) setTitle("WHO|need");
+      else if (document.title !== "WHO|ready") setTitle("WHO|ready");
+    }).catch(function () {
+      // The local app is not reachable right now: keep the title unchanged so the
+      // mod keeps reloading this page until the app comes back.
+    }).then(function () {
+      helloBusy = false;
+    });
+  }
+
+  window.addEventListener("hashchange", onHash);
+  onHash();
+  // Give the roster POST a head start so the first hello() already sees it.
+  setTimeout(hello, 250);
+  setInterval(hello, 2000);
+})();
+</script>
+</body>
+</html>

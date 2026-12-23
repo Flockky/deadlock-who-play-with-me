@@ -1,0 +1,712 @@
+"""Main window: a separate desktop window that shows familiar players of the current match."""
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import config, present, settings as settings_store
+from ..core import Core, visible_entries
+from . import theme
+from .widgets import MatchListWidget, PlayerCard, clear_layout, make_dot, repolish
+
+PAGE_WAITING = 0
+PAGE_LOADING = 1
+PAGE_ERROR = 2
+PAGE_EMPTY = 3
+PAGE_RESULTS = 4
+
+STEPS = (
+    "Запустите Deadlock. Датчик WhoSensor.vpk ставится один раз — инструкция в README.",
+    "В матче откройте табло (Tab). Датчик прочитает имена, account id и команду игроков.",
+    "Приложение сверит состав с историей матчей и покажет, с кем вы уже играли и как прошёл последний общий матч.",
+)
+
+
+def centered_wrapped(label: QLabel, width: int) -> QWidget:
+    """Centre a word-wrapped label in a row.
+
+    Wrapped labels lose height-for-width when added to a layout with an alignment
+    flag, so the label sits in its own stretch row instead.
+    """
+    label.setWordWrap(True)
+    label.setFixedWidth(width)
+    label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0)
+    row.addStretch(1)
+    row.addWidget(label, 0)
+    row.addStretch(1)
+    return box
+
+
+class CoreSignals(QObject):
+    """Carries Core notifications from worker threads to the Qt main thread."""
+
+    changed = Signal()
+    details_ready = Signal(str, object, object)
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        core: Core,
+        server: Any = None,
+        demo: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.core = core
+        self.server = server
+        self.demo = demo
+        self._closing = False
+        self._last_key: Any = None
+        self._views: list[dict[str, Any]] = []
+        self._snap: dict[str, Any] = {}
+        self._settings = settings_store.load()
+        # Inline per-player match lists: expanded ids, loaded profiles and
+        # the currently visible cards.
+        self._expanded: set[str] = set()
+        self._details_cache: dict[str, dict[str, Any]] = {}
+        self._details_loading: set[str] = set()
+        self._cards: dict[str, PlayerCard] = {}
+
+        self.setWindowTitle("Deadlock Teammates")
+        # Two side-by-side team columns need a bit more horizontal room than
+        # the old single-column list.
+        self.resize(980, 820)
+        self.setMinimumSize(880, 500)
+
+        self._signals = CoreSignals(self)
+        self._signals.changed.connect(self._on_changed)
+        self._signals.details_ready.connect(self._on_details_ready)
+        self.core.add_listener(self._emit_changed)
+
+        self._build_ui()
+
+        geo = settings_store.geometry_bytes(self._settings)
+        if geo:
+            self.restoreGeometry(geo)
+            # A geometry saved by the old single-column layout may be narrower
+            # than the new minimum; grow it instead of squeezing the columns.
+            width = max(self.width(), self.minimumWidth())
+            height = max(self.height(), self.minimumHeight())
+            if (width, height) != (self.width(), self.height()):
+                self.resize(width, height)
+        if self._settings.get("always_on_top"):
+            self.pin_btn.setChecked(True)
+
+        self.refresh()
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._on_timer)
+        self._timer.start()
+
+    # ---- construction -------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        central.setObjectName("Root")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        root.addWidget(self._build_header())
+        root.addWidget(self._build_strip())
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_waiting_page())
+        self.stack.addWidget(self._build_loading_page())
+        self.stack.addWidget(self._build_error_page())
+        self.stack.addWidget(self._build_empty_page())
+        self.stack.addWidget(self._build_results_page())
+        root.addWidget(self.stack, 1)
+
+        root.addWidget(self._build_footer())
+
+    def _build_header(self) -> QWidget:
+        header = QFrame()
+        header.setObjectName("Header")
+        header.setFixedHeight(58)
+        row = QHBoxLayout(header)
+        row.setContentsMargins(20, 0, 16, 0)
+        row.setSpacing(10)
+
+        dot = make_dot(theme.ACCENT, 8)
+        row.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        title = QLabel("WHO DID I PLAY WITH")
+        title.setObjectName("Title")
+        font = QFont(title.font())
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
+        title.setFont(font)
+        row.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.count_badge = QLabel("")
+        self.count_badge.setObjectName("CountBadge")
+        row.addWidget(self.count_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        hint = QLabel("знакомые из текущего матча")
+        hint.setObjectName("TitleHint")
+        row.addSpacing(4)
+        row.addWidget(hint, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
+
+        self.pill = QLabel("\u25cf Датчик не найден")
+        self.pill.setObjectName("SensorPill")
+        self.pill.setProperty("online", "false")
+        row.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.refresh_btn = QPushButton("Обновить")
+        self.refresh_btn.setObjectName("HeaderButton")
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn.setToolTip("Перезапросить статистику у Deadlock API")
+        self.refresh_btn.clicked.connect(self._on_refresh)
+        row.addWidget(self.refresh_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.pin_btn = QPushButton("Поверх окон")
+        self.pin_btn.setObjectName("HeaderButton")
+        self.pin_btn.setCheckable(True)
+        self.pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pin_btn.setToolTip("Держать окно поверх остальных (удобно на втором мониторе)")
+        self.pin_btn.toggled.connect(self._on_pin)
+        row.addWidget(self.pin_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        return header
+
+    def _build_strip(self) -> QWidget:
+        strip = QWidget()
+        strip.setFixedHeight(30)
+        row = QHBoxLayout(strip)
+        row.setContentsMargins(20, 0, 20, 0)
+        row.setSpacing(14)
+
+        self._legend_with = self._make_legend(theme.GREEN, "сейчас в вашей команде", "LegendWith")
+        self._legend_vs = self._make_legend(theme.RED, "сейчас против вас", "LegendVs")
+        row.addWidget(self._legend_with)
+        row.addWidget(self._legend_vs)
+
+        self._strip_info = QLabel("")
+        self._strip_info.setObjectName("Strip")
+        row.addWidget(self._strip_info)
+        row.addStretch(1)
+
+        self._strip_right = QLabel("")
+        self._strip_right.setObjectName("Strip")
+        row.addWidget(self._strip_right)
+        return strip
+
+    def _make_legend(self, color: str, text: str, object_name: str) -> QWidget:
+        box = QWidget()
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(5)
+        lay.addWidget(make_dot(color, 7))
+        label = QLabel(text)
+        label.setObjectName(object_name)
+        lay.addWidget(label)
+        return box
+
+    def _build_waiting_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(44, 30, 44, 18)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+
+        title = QLabel("Ожидание матча")
+        title.setObjectName("BigTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(title)
+
+        self._wait_sub = QLabel("")
+        self._wait_sub.setObjectName("SubTitle")
+        layout.addSpacing(8)
+        layout.addWidget(centered_wrapped(self._wait_sub, 540))
+        layout.addSpacing(24)
+
+        box = QFrame()
+        box.setObjectName("PanelBox")
+        box.setFixedWidth(570)
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(24, 18, 24, 20)
+        inner.setSpacing(11)
+
+        heading = QLabel("КАК ЭТО РАБОТАЕТ")
+        heading.setObjectName("PanelTitle")
+        inner.addWidget(heading)
+        for index, text in enumerate(STEPS, start=1):
+            step = QHBoxLayout()
+            step.setSpacing(10)
+            num = QLabel(str(index))
+            num.setObjectName("StepNum")
+            num.setFixedWidth(14)
+            num.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+            body = QLabel(text)
+            body.setObjectName("StepText")
+            body.setWordWrap(True)
+            body.setFixedWidth(498)
+            step.addWidget(num, 0, Qt.AlignmentFlag.AlignTop)
+            step.addWidget(body, 1)
+            inner.addLayout(step)
+        layout.addWidget(box, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+
+        port = self._bridge_port()
+        hull = QLabel(f"Локальный мост приложения: https://127.0.0.1:{port}/bridge")
+        hull.setObjectName("Hint")
+        hull.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(hull)
+        return page
+
+    def _build_loading_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(40, 30, 40, 30)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+
+        title = QLabel("Проверяем историю матчей\u2026")
+        title.setObjectName("LoadingTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(title)
+
+        self._loading_sub = QLabel("")
+        self._loading_sub.setObjectName("SubTitle")
+        layout.addSpacing(8)
+        layout.addWidget(centered_wrapped(self._loading_sub, 540))
+        layout.addSpacing(22)
+
+        bar = QProgressBar()
+        bar.setRange(0, 0)
+        bar.setTextVisible(False)
+        bar.setFixedSize(320, 4)
+        layout.addWidget(bar, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        return page
+
+    def _build_error_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(40, 30, 40, 30)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+
+        title = QLabel("История недоступна")
+        title.setObjectName("BigTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(title)
+
+        sub = QLabel(
+            "Не удалось получить статистику с api.deadlock-api.com.\n"
+            "Проверьте подключение к интернету \u2014 запрос повторится автоматически."
+        )
+        sub.setObjectName("SubTitle")
+        layout.addSpacing(8)
+        layout.addWidget(centered_wrapped(sub, 540))
+        layout.addSpacing(10)
+
+        self._retry_label = QLabel("")
+        self._retry_label.setObjectName("Hint")
+        self._retry_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._retry_label)
+        layout.addSpacing(16)
+
+        button = QPushButton("Повторить сейчас")
+        button.setObjectName("PrimaryButton")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(self._on_refresh)
+        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        return page
+
+    def _build_empty_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(40, 30, 40, 30)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+
+        self._empty_title = QLabel("")
+        self._empty_title.setObjectName("BigTitle")
+        self._empty_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._empty_title)
+
+        self._empty_sub = QLabel("")
+        self._empty_sub.setObjectName("SubTitle")
+        layout.addSpacing(8)
+        layout.addWidget(centered_wrapped(self._empty_sub, 540))
+        layout.addStretch(1)
+        return page
+
+    def _build_results_page(self) -> QWidget:
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        container = QWidget()
+        self._cards_layout = QVBoxLayout(container)
+        self._cards_layout.setContentsMargins(20, 12, 20, 20)
+        self._cards_layout.setSpacing(10)
+        self._cards_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # Two equal columns: my team on the left, the enemy team on the right.
+        columns = QHBoxLayout()
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(12)
+        self._column_layouts: dict[str, QVBoxLayout] = {}
+        self._column_empty: dict[str, QLabel] = {}
+        self._column_count: dict[str, QLabel] = {}
+        for side in ("with", "vs"):
+            widget, cards_layout, count_label, empty_label = self._build_column(side)
+            self._column_layouts[side] = cards_layout
+            self._column_empty[side] = empty_label
+            self._column_count[side] = count_label
+            columns.addWidget(widget, 1)
+        self._cards_layout.addLayout(columns)
+
+        # Players whose current team is not known yet (e.g. HUD did not report it).
+        unknown, unknown_layout, unknown_count, unknown_empty = self._build_column("")
+        self._unknown_widget = unknown
+        self._column_layouts[""] = unknown_layout
+        self._column_empty[""] = unknown_empty
+        self._column_count[""] = unknown_count
+        self._unknown_widget.hide()
+        self._cards_layout.addWidget(self._unknown_widget)
+        self._cards_layout.addStretch(1)
+
+        self.scroll.setWidget(container)
+        return self.scroll
+
+    def _build_column(self, side: str) -> tuple[QWidget, QVBoxLayout, QLabel, QLabel]:
+        color, title, title_style, empty_text = {
+            "with": (theme.GREEN, "МОЯ КОМАНДА", "ColTitleWith", "Знакомых в вашей команде нет"),
+            "vs": (theme.RED, "ВРАЖЕСКАЯ КОМАНДА", "ColTitleVs", "Знакомых в команде противника нет"),
+            "": (theme.DIM, "КОМАНДА НЕИЗВЕСТНА", "ColTitleUnknown", "Знакомых нет"),
+        }[side]
+
+        widget = QWidget()
+        widget.setObjectName("Column")
+        widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        header = QWidget()
+        header.setObjectName("ColumnHeader")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(2, 0, 2, 2)
+        row.setSpacing(6)
+        row.addWidget(make_dot(color, 7), 0, Qt.AlignmentFlag.AlignVCenter)
+        label = QLabel(title)
+        label.setObjectName(title_style)
+        row.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+        count = QLabel("")
+        count.setObjectName("ColCount")
+        row.addWidget(count, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
+        layout.addWidget(header)
+
+        cards_layout = QVBoxLayout()
+        cards_layout.setContentsMargins(0, 0, 0, 0)
+        cards_layout.setSpacing(8)
+        layout.addLayout(cards_layout)
+
+        empty = QLabel(empty_text)
+        empty.setObjectName("ColEmpty")
+        empty.setWordWrap(True)
+        empty.setContentsMargins(2, 4, 2, 0)
+        layout.addWidget(empty)
+
+        layout.addStretch(1)
+        return widget, cards_layout, count, empty
+
+    def _build_footer(self) -> QWidget:
+        footer = QWidget()
+        footer.setFixedHeight(26)
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(20, 0, 20, 8)
+        row.setSpacing(10)
+        port = self._bridge_port()
+        left = QLabel(
+            "Демо-режим: данные вымышленные"
+            if self.demo
+            else f"Датчик \u2192 https://127.0.0.1:{port}/bridge"
+        )
+        left.setObjectName("Footer")
+        right = QLabel("Данные: api.deadlock-api.com (Deadlock API)")
+        right.setObjectName("Footer")
+        row.addWidget(left)
+        row.addStretch(1)
+        row.addWidget(right)
+        return footer
+
+    def _bridge_port(self) -> int:
+        if self.server is not None:
+            return int(getattr(self.server, "port", config.BRIDGE_HTTPS_PORT))
+        return int(config.BRIDGE_HTTPS_PORT)
+
+    # ---- core -> UI ---------------------------------------------------------
+
+    def _emit_changed(self) -> None:
+        if not self._closing:
+            self._signals.changed.emit()
+
+    def _on_changed(self) -> None:
+        if not self._closing:
+            self.refresh()
+
+    def _on_timer(self) -> None:
+        if self._closing:
+            return
+        if self.demo:
+            self.core.handle_hello()  # keeps the demo "sensor" online
+        self.core.tick()
+        self.refresh()
+
+    def _set_pill(self, text: str, online: bool) -> None:
+        value = "true" if online else "false"
+        if self.pill.text() == text and self.pill.property("online") == value:
+            return
+        self.pill.setText(text)
+        self.pill.setProperty("online", value)
+        repolish(self.pill)
+
+    def _update_retry(self) -> None:
+        snap = self._snap
+        if not snap or snap.get("status") != "error" or not snap.get("sensor_online"):
+            return
+        secs = int(round(float(snap.get("retry_in") or 0.0)))
+        self._retry_label.setText(f"Повтор через {secs} с" if secs > 0 else "Повторяем\u2026")
+
+    def refresh(self) -> None:
+        if self._closing:
+            return
+        snap = self.core.snapshot()
+        self._snap = snap
+        online = bool(snap.get("sensor_online"))
+        has_roster = bool(snap.get("has_roster"))
+        raw_status = str(snap.get("status") or "waiting")
+        players = snap.get("players") or []
+        data = snap.get("data") or []
+        me = str(snap.get("me") or "")
+        entries = visible_entries(data, me, players)
+        views = present.visible_views(snap, entries)
+        self._views = views
+
+        if self.demo:
+            self._set_pill("\u25cf Демо-режим", True)
+        elif online:
+            self._set_pill("\u25cf Датчик в игре", True)
+        else:
+            self._set_pill("\u25cf Датчик не найден", False)
+
+        if not online and not self.demo:
+            page = PAGE_WAITING
+        elif raw_status == "loading":
+            page = PAGE_LOADING
+        elif raw_status == "error":
+            page = PAGE_ERROR
+        elif raw_status == "none":
+            page = PAGE_EMPTY
+        elif raw_status == "ok":
+            page = PAGE_RESULTS if views else PAGE_EMPTY
+        else:
+            page = PAGE_WAITING
+
+        self.refresh_btn.setEnabled(has_roster and page in (PAGE_RESULTS, PAGE_EMPTY, PAGE_ERROR))
+
+        count = len(players)
+        self._wait_sub.setText(
+            "Датчик на связи. Запустите матч в Deadlock и откройте табло (Tab) \u2014 "
+            "приложение прочитает состав и покажет знакомых."
+            if online
+            else "Датчик не найден. Запустите Deadlock с установленным WhoSensor.vpk \u2014 "
+            "как установить, описано в README."
+        )
+        if page == PAGE_LOADING:
+            self._loading_sub.setText(
+                f"В матче {count} игроков. Запрашиваем статистику у api.deadlock-api.com\u2026"
+            )
+        elif page == PAGE_EMPTY:
+            if raw_status == "ok" and data:
+                self._empty_title.setText("Все знакомые \u2014 в вашей пати")
+                self._empty_sub.setText(
+                    "Знакомые игроки из вашей текущей группы скрыты. "
+                    "Показаны только те, с кем вы встречались в матчах."
+                )
+            else:
+                self._empty_title.setText("В этом матче нет знакомых игроков")
+                self._empty_sub.setText(
+                    f"Проверена история всех игроков текущего матча ({count}). "
+                    "Мы сообщим, если в следующем матче окажется кто-то знакомый."
+                )
+        self._update_retry()
+
+        updated = present.fmt_clock(snap.get("data_at"))
+        key = (
+            page,
+            len(data),
+            count,
+            online,
+            updated,
+            tuple(
+                (
+                    v["id"],
+                    v["name"],
+                    v["side"],
+                    v["hero_line"],
+                    v["phrase"],
+                    v["tone"],
+                    v["counts"],
+                    v["when"],
+                    v["total"],
+                )
+                for v in views
+            ),
+        )
+        if key == self._last_key:
+            return
+        self._last_key = key
+
+        self.stack.setCurrentIndex(page)
+        self.count_badge.setText(str(len(views)) if page == PAGE_RESULTS else "")
+
+        show_legend = page == PAGE_RESULTS
+        self._legend_with.setVisible(show_legend)
+        self._legend_vs.setVisible(show_legend)
+        self._strip_info.setVisible(not show_legend)
+        info = {
+            PAGE_WAITING: "Ожидание матча",
+            PAGE_LOADING: "Проверка истории\u2026",
+            PAGE_ERROR: "История недоступна",
+            PAGE_EMPTY: "Матч просмотрен",
+            PAGE_RESULTS: "",
+        }
+        self._strip_info.setText(info.get(page, ""))
+        if page in (PAGE_RESULTS, PAGE_EMPTY):
+            right = f"Игроков в матче: {count}"
+            if updated:
+                right += f" \u00b7 Обновлено {updated}"
+            self._strip_right.setText(right)
+        else:
+            self._strip_right.setText("")
+
+        if page == PAGE_RESULTS:
+            for layout in self._column_layouts.values():
+                clear_layout(layout)
+            self._cards = {}
+            visible: set[str] = set()
+            grouped: dict[str, list[dict[str, Any]]] = {"with": [], "vs": [], "": []}
+            for view in views:
+                side = str(view.get("side") or "")
+                grouped[side if side in ("with", "vs") else ""].append(view)
+            for side, side_views in grouped.items():
+                layout = self._column_layouts[side]
+                for view in side_views:
+                    pid = str(view.get("id") or "")
+                    visible.add(pid)
+                    card = PlayerCard(view)
+                    self._cards[pid] = card
+                    if view.get("expandable"):
+                        card.attach_details(MatchListWidget(view))
+                        card.clicked.connect(self._toggle_details)
+                        if pid in self._expanded:
+                            card.set_expanded(True)
+                            self._ensure_details(pid)
+                    else:
+                        # One shared match is already shown on the card; no list.
+                        self._expanded.discard(pid)
+                    layout.addWidget(card)
+                self._column_count[side].setText(f"\u00b7 {len(side_views)}")
+                self._column_empty[side].setVisible(not side_views)
+            self._unknown_widget.setVisible(bool(grouped[""]))
+            self._expanded &= visible
+            self.scroll.verticalScrollBar().setValue(0)
+
+    # ---- actions ------------------------------------------------------------
+
+    def _on_refresh(self) -> None:
+        self.core.force_refresh()
+
+    def _on_pin(self, checked: bool) -> None:
+        self._settings["always_on_top"] = bool(checked)
+        settings_store.save(self._settings)
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(checked))
+        if self.isVisible():
+            self.show()
+            self.raise_()
+
+    def _toggle_details(self, player_id: str) -> None:
+        pid = str(player_id)
+        card = self._cards.get(pid)
+        if card is None or card.details is None:
+            return
+        if pid in self._expanded:
+            self._expanded.discard(pid)
+            card.set_expanded(False)
+            return
+        self._expanded.add(pid)
+        card.set_expanded(True)
+        self._ensure_details(pid)
+
+    def _ensure_details(self, pid: str) -> None:
+        card = self._cards.get(pid)
+        if card is None or card.details is None:
+            return
+        cached = self._details_cache.get(pid)
+        if cached is not None:
+            card.details.set_result(cached)
+            return
+        if pid in self._details_loading:
+            card.details.set_loading()
+            return
+        self._details_loading.add(pid)
+        card.details.set_loading()
+        self.core.request_profile(
+            pid,
+            lambda data, err, player_id=pid: self._signals.details_ready.emit(player_id, data, err),
+        )
+
+    def _on_details_ready(self, pid: str, data: Any, err: Any) -> None:
+        if self._closing:
+            return
+        pid = str(pid)
+        self._details_loading.discard(pid)
+        card = self._cards.get(pid)
+        details = card.details if card is not None else None
+        if err or not isinstance(data, dict):
+            code = present.short(str(err), 22) if err else ""
+            text = f"История недоступна ({code})" if code else "История недоступна"
+            if details is not None:
+                details.set_error(text)
+            return
+        self._details_cache[pid] = data
+        if details is not None and pid in self._expanded:
+            details.set_result(data)
+
+    # ---- shutdown -----------------------------------------------------------
+
+    def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
+        self._closing = True
+        self._timer.stop()
+        settings_store.set_geometry(self._settings, self.saveGeometry())
+        settings_store.save(self._settings)
+        super().closeEvent(event)
