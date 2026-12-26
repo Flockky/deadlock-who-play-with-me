@@ -47,7 +47,7 @@ def demo_team_stats(player_id: str) -> dict[str, Any]:
     hero_count = 4 + seed % 3
     heroes: list[dict[str, Any]] = []
     for index in range(hero_count):
-        name = DEMO_HEROES[(seed + index * 3) % len(DEMO_HEROES)]
+        name = DEMO_HEROES[(seed + index * 5) % len(DEMO_HEROES)]
         games = max(5, 95 - index * 22 - (seed % 7))
         wr = 42 + (seed + index * 11) % 28
         wins = int(round(games * wr / 100.0))

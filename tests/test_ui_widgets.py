@@ -670,6 +670,8 @@ def team_column_ids(window, side: str) -> list[str]:
 @unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class TeamTabTests(unittest.TestCase):
     def test_tabs_are_separate_and_team_tab_shows_both_teams(self) -> None:
+        from PySide6.QtWidgets import QLabel
+
         from app.ui.main_window import PAGE_RESULTS
 
         window = make_window()
@@ -718,15 +720,36 @@ class TeamTabTests(unittest.TestCase):
 
             me_card = window.team_page.cards["100000001"]
             self.assertTrue(me_card.local)
-            self.assertFalse(me_card._content.isHidden())
-            self.assertIn("Сезон:", me_card._season_label.text())
-            self.assertIn("Последние 10:", me_card._last10_label.text())
-            self.assertIn("Всего игр:", me_card._total_label.text())
+            me_badges = [
+                w for w in me_card._player_cell.findChildren(QLabel)
+                if w.objectName() == "TeamBadgeLocal"
+            ]
+            self.assertEqual(len(me_badges), 1)
+            # Table rows are compact by default; details expand on click.
+            self.assertTrue(me_card._content.isHidden())
+            self.assertIn("%", me_card._season_label.text())
+            self.assertIn("игр", me_card._season_label.text())
+            self.assertIn("%", me_card._last10_label.text())
+            self.assertIn("\u2013", me_card._last10_label.text())
+            self.assertTrue(me_card._total_label.text().startswith("Всего "))
             self.assertNotEqual(me_card._rank_label.text(), "\u2014")
+            self.assertNotEqual(me_card._hero_main.text(), "\u2014")
+            self.assertIn("%", me_card._hero_main.text())
+            self.assertIn("\u25be", me_card._hero_more.text())
+            self.assertNotEqual(me_card._parry_label.text(), "\u2014")
+            self.assertNotEqual(me_card._hs_label.text(), "\u2014")
+            self.assertNotEqual(me_card._acc_label.text(), "\u2014")
             self.assertIn("Парирование:", me_card._recent_label.text())
             self.assertIn("Хэдшоты:", me_card._recent_label.text())
             self.assertTrue(me_card.hero_rows)
             self.assertTrue(any(row.items_label is not None for row in me_card.hero_rows))
+
+            me_card.toggle_expanded()
+            self.assertFalse(me_card._content.isHidden())
+            self.assertIn("\u25b4", me_card._hero_more.text())
+            self.assertIn("Герои за сезон (", me_card._details_title.text())
+            me_card.toggle_expanded()
+            self.assertTrue(me_card._content.isHidden())
 
             party_card = window.team_page.cards["100000002"]
             self.assertTrue(party_card.party)
@@ -741,26 +764,39 @@ class TeamTabTests(unittest.TestCase):
         finally:
             window._closing = True
 
-    def test_team_tab_heroes_expand_and_collapse(self) -> None:
+    def test_team_tab_row_expands_with_heroes_and_builds(self) -> None:
         from app.demo import demo_team_stats
-        from app.ui.team_tab import TeamStatsCard, TEAM_HEROES_PREVIEW
+        from app.ui.team_tab import TeamStatsRow
 
         stats = demo_team_stats("100000001")
-        self.assertGreater(len(stats["heroes"]), TEAM_HEROES_PREVIEW)
-        card = TeamStatsCard({"id": "100000001", "name": "Me", "side": "with", "local": True})
-        card.set_result(stats)
-        self.assertEqual(len(card.hero_rows), len(stats["heroes"]))
-        visible = [row for row in card.hero_rows if not row.isHidden()]
-        self.assertEqual(len(visible), TEAM_HEROES_PREVIEW)
-        self.assertFalse(card._more_btn.isHidden())
-        self.assertIn(f"Все герои ({len(card.hero_rows)})", card._more_btn.text())
+        self.assertGreater(len(stats["heroes"]), 1)
+        row = TeamStatsRow({"id": "100000001", "name": "Me", "side": "with", "local": True})
+        row.set_result(stats)
+        self.assertEqual(len(row.hero_rows), len(stats["heroes"]))
+        self.assertTrue(row._content.isHidden())
+        self.assertIn("\u25be", row._hero_more.text())
+        self.assertIn(f"+{len(stats['heroes']) - 1}", row._hero_more.text())
+        self.assertIn(stats["heroes"][0]["name"], row._hero_main.text())
+        self.assertTrue(any(hero.items_label is not None for hero in row.hero_rows))
 
-        card._more_btn.click()
-        self.assertEqual(len([row for row in card.hero_rows if not row.isHidden()]), len(card.hero_rows))
-        self.assertIn("Свернуть", card._more_btn.text())
+        row.toggle_expanded()
+        self.assertFalse(row._content.isHidden())
+        self.assertIn("\u25b4", row._hero_more.text())
+        self.assertEqual(row._details_title.text(), f"Герои за сезон ({len(stats['heroes'])})")
+        self.assertIn("За 10 матчей:", row._recent_label.text())
 
-        card._more_btn.click()
-        self.assertEqual(len([row for row in card.hero_rows if not row.isHidden()]), TEAM_HEROES_PREVIEW)
+        row.toggle_expanded()
+        self.assertTrue(row._content.isHidden())
+        self.assertIn("\u25be", row._hero_more.text())
+
+        # While loading there is nothing to expand.
+        loading = TeamStatsRow({"id": "100000005", "name": "Ally", "side": "with"})
+        loading.toggle_expanded()
+        self.assertTrue(loading._content.isHidden())
+        self.assertIn("Загружаем", loading._status_label.text())
+        loading.set_result(stats)
+        self.assertTrue(loading._status_label.isHidden())
+        self.assertTrue(loading._content.isHidden())
 
     def test_team_tab_errors_are_cached_and_force_refresh_retries(self) -> None:
         roster = roster_with([
@@ -798,8 +834,10 @@ class TeamTabTests(unittest.TestCase):
 
             window._on_team_ready("100000005", demo_team_stats("100000005"), None)
             card = window.team_page.cards["100000005"]
-            self.assertFalse(card._content.isHidden())
+            self.assertIsNotNone(card.stats)
+            self.assertTrue(card._content.isHidden())
             self.assertTrue(card._status_label.isHidden())
+            self.assertNotEqual(card._hero_main.text(), "\u2014")
             self.assertNotIn("100000005", window._team_errors)
         finally:
             window._closing = True

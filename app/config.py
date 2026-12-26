@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "Deadlock Teammates"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 # Local bridge between the in-game sensor mod and this app (localhost only).
 BRIDGE_HOST = "127.0.0.1"

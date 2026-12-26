@@ -102,23 +102,27 @@ QPushButton#TabButton:hover { color: #d6dde3; }
 QPushButton#TabButton:checked { color: #c9b37e; border-bottom: 2px solid #c9b37e; }
 #TabHint { color: #59626a; font-size: 11px; }
 
-/* ---- team stats tab ---- */
-#TeamCard { background-color: #10151c; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; }
-#TeamCard:hover { background-color: #141b24; border-color: rgba(201, 179, 126, 0.30); }
-#TeamCardName { font-size: 15px; font-weight: 600; color: #f0f1f2; }
-#TeamBadgeLocal { font-size: 10px; font-weight: 700; color: #c9b37e; background-color: rgba(201, 179, 126, 0.12); border: 1px solid rgba(201, 179, 126, 0.40); border-radius: 4px; padding: 1px 5px; }
-#TeamBadgeParty { font-size: 10px; font-weight: 700; color: #9aa4ad; background-color: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 1px 5px; }
-#TeamRank { font-size: 11px; font-weight: 600; color: #c9b37e; background-color: rgba(201, 179, 126, 0.08); border: 1px solid rgba(201, 179, 126, 0.25); border-radius: 4px; padding: 2px 6px; }
-#TeamStat { font-size: 12px; color: #d6dde3; }
-#TeamStatMuted { font-size: 11px; color: #7f8992; }
-#TeamStatus { font-size: 12px; color: #8d979f; }
-#TeamSectionTitle { font-size: 10px; font-weight: 700; color: #8a7c5c; padding-top: 2px; }
-#TeamHeroRow { background-color: #0c1117; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 6px; padding: 5px 7px; }
-#TeamHeroName { font-size: 12px; font-weight: 600; color: #f0f1f2; }
+/* ---- team stats tab (scout-style table) ---- */
+#TeamSection { background-color: #0e131a; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; }
+#TeamSectionHeader { background-color: rgba(255, 255, 255, 0.025); border: none; border-bottom: 1px solid rgba(255, 255, 255, 0.06); border-top-left-radius: 8px; border-top-right-radius: 8px; }
+#TeamColTitle { color: #59626a; font-size: 9px; font-weight: 700; letter-spacing: 0.6px; }
+#TeamRow { background-color: #121821; border: none; border-radius: 7px; }
+#TeamRow:hover { background-color: #18212b; }
+#TeamRowName { font-size: 13px; font-weight: 600; color: #f0f1f2; }
+#TeamBadgeLocal { font-size: 9px; font-weight: 700; color: #c9b37e; background-color: rgba(201, 179, 126, 0.12); border: 1px solid rgba(201, 179, 126, 0.40); border-radius: 4px; padding: 0px 4px; }
+#TeamBadgeParty { font-size: 9px; font-weight: 700; color: #9aa4ad; background-color: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 4px; padding: 0px 4px; }
+#TeamRank { font-size: 10px; font-weight: 600; color: #c9b37e; background-color: rgba(201, 179, 126, 0.08); border: 1px solid rgba(201, 179, 126, 0.22); border-radius: 4px; padding: 2px 5px; }
+#TeamCell { font-size: 11px; color: #d6dde3; }
+#TeamCellMuted { font-size: 10px; color: #7f8992; }
+#TeamStatus { font-size: 10px; color: #8d979f; }
+#TeamHeroMain { font-size: 11px; color: #d6dde3; }
+#TeamHeroMore { font-size: 10px; font-weight: 600; color: #8a7c5c; }
+#TeamRowDetails { background-color: #0b1016; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 6px; }
+#TeamDetailsTitle { font-size: 9px; font-weight: 700; color: #8a7c5c; letter-spacing: 0.5px; }
+#TeamHeroRow { background: transparent; border: none; }
+#TeamHeroName { font-size: 11px; font-weight: 600; color: #f0f1f2; }
 #TeamHeroStats { font-size: 11px; color: #9aa4ad; }
 #TeamHeroItems { font-size: 11px; color: #8a7c5c; }
-QPushButton#TeamMoreButton { background: transparent; border: none; padding: 2px 0px; color: #c9b37e; font-size: 11px; font-weight: 600; text-align: left; }
-QPushButton#TeamMoreButton:hover { color: #f0d9a0; }
 #TeamRecent { font-size: 11px; color: #8d979f; }
 
 /* ---- note dialog ---- */
