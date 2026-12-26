@@ -59,6 +59,11 @@ QScrollArea > QWidget > QWidget { background: transparent; }
 #CardLink { font-size: 11px; color: #8a7c5c; }
 #CardLinkStatic { font-size: 11px; color: #7f8992; }
 #PlayerCard:hover #CardLink { color: #c9b37e; }
+#CardNote { font-size: 12px; color: #c9b37e; background-color: rgba(201, 179, 126, 0.08); border-left: 2px solid #c9b37e; border-radius: 3px; padding: 4px 7px; }
+QPushButton#NoteButton { background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 5px; padding: 2px 8px; color: #9aa4ad; font-size: 11px; }
+QPushButton#NoteButton:hover { background-color: rgba(255, 255, 255, 0.06); color: #ffffff; }
+QPushButton#NoteButton[has_note="true"] { border-color: rgba(201, 179, 126, 0.55); color: #c9b37e; background-color: rgba(201, 179, 126, 0.10); }
+QPushButton#NoteButton[has_note="true"]:hover { background-color: rgba(201, 179, 126, 0.20); }
 #MatchList { background-color: #0c1117; border: 1px solid rgba(255, 255, 255, 0.07); border-top: none; border-radius: 0 0 8px 8px; }
 #MatchCounts { font-size: 12px; color: #9aa4ad; }
 #MatchNote { font-size: 11px; color: #6f7a84; }
@@ -89,6 +94,20 @@ QPushButton#ProfileRow:hover { background-color: #18212c; border-color: rgba(201
 #RowDetail { font-size: 11px; color: #6f7a84; }
 #RowHint { font-size: 11px; color: #59626a; }
 QToolTip { background-color: #161c24; color: #e8ebee; border: 1px solid rgba(255, 255, 255, 0.12); padding: 4px 6px; }
+
+/* ---- note dialog ---- */
+QDialog { background-color: #0e1319; }
+#DialogTitle { font-size: 16px; font-weight: 600; color: #f0f1f2; }
+#DialogWho { font-size: 12px; color: #8d979f; }
+QPlainTextEdit#NoteEdit { background-color: #10151c; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 7px; color: #e8ebee; selection-background-color: #c9b37e; selection-color: #0b0e12; font-size: 13px; }
+QPlainTextEdit#NoteEdit:focus { border-color: #c9b37e; }
+#DialogHint { font-size: 11px; color: #7f8992; }
+QPushButton#DialogPrimary { background-color: rgba(201, 179, 126, 0.14); border: 1px solid #c9b37e; color: #c9b37e; border-radius: 6px; padding: 6px 16px; font-size: 12px; font-weight: 600; }
+QPushButton#DialogPrimary:hover { background-color: rgba(201, 179, 126, 0.24); }
+QPushButton#DialogButton { background: transparent; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 6px 14px; color: #cfd6dc; font-size: 12px; }
+QPushButton#DialogButton:hover { background-color: rgba(255, 255, 255, 0.06); color: #ffffff; }
+QPushButton#DialogDanger { background: transparent; border: 1px solid rgba(224, 122, 122, 0.45); border-radius: 6px; padding: 6px 14px; color: #e07a7a; font-size: 12px; }
+QPushButton#DialogDanger:hover { background-color: rgba(224, 122, 122, 0.12); }
 
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: rgba(255, 255, 255, 0.14); border-radius: 4px; min-height: 30px; }

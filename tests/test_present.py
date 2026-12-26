@@ -184,6 +184,59 @@ class EntryViewTests(unittest.TestCase):
         self.assertEqual(views[0]["side"], "vs")
         self.assertEqual(views[1]["side"], "with")
 
+    def test_all_player_views_includes_zero_game_players_sorted_and_hides_party(self) -> None:
+        snap = {
+            "me": "1",
+            "local_side": "TeamFriendly",
+            "players": [
+                {"id": "1", "n": "Me", "side": "TeamFriendly"},
+                {"id": "2", "n": "Party", "side": "TeamFriendly", "party": True},
+                {"id": "3", "n": "AllyNew", "side": "TeamFriendly"},
+                {"id": "4", "n": "AllyOld", "side": "TeamFriendly"},
+                {"id": "5", "n": "EnemyNew", "side": "TeamEnemy"},
+                {"id": "6", "n": "EnemyRival", "side": "TeamEnemy"},
+                {"id": "7", "n": "Unknown", "side": ""},
+            ],
+        }
+        entries = [
+            {"id": "4", "n": "AllyOld", "m": 2, "mw": 1, "e": 1, "ew": 0},
+            {"id": "6", "n": "EnemyRival", "m": 0, "mw": 0, "e": 5, "ew": 2},
+            {"id": "2", "n": "Party", "m": 9, "e": 0},
+        ]
+        views = present.all_player_views(snap, entries)
+        self.assertEqual([v["id"] for v in views], ["6", "4", "3", "5", "7"])
+        self.assertEqual([v["total"] for v in views], [5, 3, 0, 0, 0])
+        self.assertEqual(views[0]["side"], "vs")
+        self.assertEqual(views[1]["side"], "with")
+        zero = views[2]
+        self.assertEqual(zero["name"], "AllyNew")
+        self.assertEqual(zero["phrase"], "Общих матчей нет")
+        self.assertEqual(zero["tone"], "neutral")
+        self.assertEqual(zero["counts"], "")
+        self.assertEqual(zero["hero_line"], "\u2014")
+        self.assertFalse(zero["expandable"])
+        self.assertEqual(views[3]["side"], "vs")
+        self.assertEqual(views[4]["side"], "")
+        self.assertNotIn("2", [v["id"] for v in views])
+
+    def test_all_player_views_tiebreak_by_name_and_keep_entry_without_live_player(self) -> None:
+        snap = {
+            "me": "1",
+            "local_side": "TeamFriendly",
+            "players": [
+                {"id": "2", "n": "beta", "side": "TeamFriendly"},
+                {"id": "3", "n": "Alpha", "side": "TeamFriendly"},
+            ],
+        }
+        entries = [
+            {"id": "2", "n": "beta", "m": 1, "mw": 1, "e": 0},
+            {"id": "3", "n": "Alpha", "m": 0, "e": 1, "ew": 0},
+            {"id": "9", "n": "Gone", "m": 4, "mw": 0, "e": 0},
+        ]
+        views = present.all_player_views(snap, entries)
+        self.assertEqual([v["id"] for v in views], ["9", "3", "2"])
+        self.assertEqual(views[2]["side"], "with")
+
 
 class ProfileViewTests(unittest.TestCase):
     def test_profile_counts(self) -> None:

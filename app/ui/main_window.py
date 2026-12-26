@@ -24,7 +24,9 @@ from PySide6.QtWidgets import (
 
 from .. import config, present, sensor_install, settings as settings_store
 from ..core import Core, visible_entries
+from ..notes import NotesStore
 from . import theme
+from .note_dialog import NoteDialog
 from .widgets import MatchListWidget, PlayerCard, clear_layout, make_dot, repolish
 
 PAGE_WAITING = 0
@@ -36,7 +38,12 @@ PAGE_RESULTS = 4
 STEPS = (
     "Нажмите «Установить датчик в Deadlock» — приложение само положит датчик в игру и настроит gameinfo.gi (Deadlock должен быть закрыт).",
     "Запустите Deadlock. В матче откройте табло (Tab). Датчик прочитает имена, account id и команду игроков.",
-    "Приложение сверит состав с историей матчей и покажет, с кем вы уже играли и как прошёл последний общий матч.",
+    "Приложение покажет всех игроков матча по убыванию числа общих игр с вами; кнопка «Заметка» сохранит заметку об игроке локально, и она появится при следующей встрече.",
+)
+
+DEMO_NOTES = (
+    ("100000003", "AllyOne", "Токсичный в чате, но хорошо играет на Seven."),
+    ("100000011", "EnemyFive", "Постоянно берёт Bebop и часто фидит — играйте осторожнее."),
 )
 
 
@@ -73,11 +80,21 @@ class MainWindow(QMainWindow):
         server: Any = None,
         demo: bool = False,
         parent: QWidget | None = None,
+        notes: NotesStore | None = None,
     ) -> None:
         super().__init__(parent)
         self.core = core
         self.server = server
         self.demo = demo
+        if notes is not None:
+            self.notes = notes
+        else:
+            # In-memory by default (tests, --demo); the real app passes a
+            # persistent NotesStore(config.data_dir() / "notes.json").
+            self.notes = NotesStore(None)
+            if demo:
+                for pid, name, text in DEMO_NOTES:
+                    self.notes.set_note(pid, text, name)
         self._closing = False
         self._last_key: Any = None
         self._views: list[dict[str, Any]] = []
@@ -167,7 +184,7 @@ class MainWindow(QMainWindow):
         self.count_badge.setObjectName("CountBadge")
         row.addWidget(self.count_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        hint = QLabel("знакомые из текущего матча")
+        hint = QLabel("все игроки текущего матча")
         hint.setObjectName("TitleHint")
         row.addSpacing(4)
         row.addWidget(hint, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -411,9 +428,9 @@ class MainWindow(QMainWindow):
 
     def _build_column(self, side: str) -> tuple[QWidget, QVBoxLayout, QLabel, QLabel]:
         color, title, title_style, empty_text = {
-            "with": (theme.GREEN, "МОЯ КОМАНДА", "ColTitleWith", "Знакомых в вашей команде нет"),
-            "vs": (theme.RED, "ВРАЖЕСКАЯ КОМАНДА", "ColTitleVs", "Знакомых в команде противника нет"),
-            "": (theme.DIM, "КОМАНДА НЕИЗВЕСТНА", "ColTitleUnknown", "Знакомых нет"),
+            "with": (theme.GREEN, "МОЯ КОМАНДА", "ColTitleWith", "В вашей команде нет других игроков"),
+            "vs": (theme.RED, "ВРАЖЕСКАЯ КОМАНДА", "ColTitleVs", "В команде противника нет других игроков"),
+            "": (theme.DIM, "КОМАНДА НЕИЗВЕСТНА", "ColTitleUnknown", "Других игроков нет"),
         }[side]
 
         widget = QWidget()
@@ -522,7 +539,9 @@ class MainWindow(QMainWindow):
         data = snap.get("data") or []
         me = str(snap.get("me") or "")
         entries = visible_entries(data, me, players)
-        views = present.visible_views(snap, entries)
+        views = present.all_player_views(snap, entries)
+        for view in views:
+            view["note"] = self.notes.get(view["id"])
         self._views = views
 
         if self.demo:
@@ -538,9 +557,9 @@ class MainWindow(QMainWindow):
             page = PAGE_LOADING
         elif raw_status == "error":
             page = PAGE_ERROR
-        elif raw_status == "none":
-            page = PAGE_EMPTY
-        elif raw_status == "ok":
+        elif raw_status in ("ok", "none"):
+            # Even with zero shared matches every current-match player is shown
+            # (so notes can be written); the empty page is only for me + party.
             page = PAGE_RESULTS if views else PAGE_EMPTY
         else:
             page = PAGE_WAITING
@@ -561,17 +580,22 @@ class MainWindow(QMainWindow):
                 f"В матче {count} игроков. Запрашиваем статистику у api.deadlock-api.com\u2026"
             )
         elif page == PAGE_EMPTY:
-            if raw_status == "ok" and data:
-                self._empty_title.setText("Все знакомые \u2014 в вашей пати")
+            party_count = sum(
+                1 for p in players if p.get("party") and str(p.get("id") or "") != me
+            )
+            if party_count:
+                self._empty_title.setText("Кроме вас и вашей пати, в матче никого нет")
                 self._empty_sub.setText(
-                    "Знакомые игроки из вашей текущей группы скрыты. "
-                    "Показаны только те, с кем вы встречались в матчах."
+                    "Игроки вашей текущей группы не показываются в списке. "
+                    "В следующем матче здесь появятся все остальные игроки \u2014 "
+                    "с вашими заметками, если вы их оставите."
                 )
             else:
-                self._empty_title.setText("В этом матче нет знакомых игроков")
+                self._empty_title.setText("В этом матче нет других игроков")
                 self._empty_sub.setText(
-                    f"Проверена история всех игроков текущего матча ({count}). "
-                    "Мы сообщим, если в следующем матче окажется кто-то знакомый."
+                    "Датчик не увидел в составе других игроков. "
+                    "В следующем матче здесь появятся все игроки \u2014 "
+                    "с вашими заметками, если вы их оставите."
                 )
         self._update_retry()
 
@@ -593,6 +617,7 @@ class MainWindow(QMainWindow):
                     v["counts"],
                     v["when"],
                     v["total"],
+                    v.get("note") or "",
                 )
                 for v in views
             ),
@@ -601,6 +626,9 @@ class MainWindow(QMainWindow):
             return
         self._last_key = key
 
+        prev_page = self.stack.currentIndex()
+        prev_ids = set(self._cards)
+        scroll_pos = self.scroll.verticalScrollBar().value()
         self.stack.setCurrentIndex(page)
         self.count_badge.setText(str(len(views)) if page == PAGE_RESULTS else "")
 
@@ -640,6 +668,7 @@ class MainWindow(QMainWindow):
                     visible.add(pid)
                     card = PlayerCard(view)
                     self._cards[pid] = card
+                    card.note_clicked.connect(self._on_edit_note)
                     if view.get("expandable"):
                         card.attach_details(MatchListWidget(view))
                         card.clicked.connect(self._toggle_details)
@@ -654,7 +683,10 @@ class MainWindow(QMainWindow):
                 self._column_empty[side].setVisible(not side_views)
             self._unknown_widget.setVisible(bool(grouped[""]))
             self._expanded &= visible
-            self.scroll.verticalScrollBar().setValue(0)
+            if prev_page == PAGE_RESULTS and prev_ids == visible:
+                self.scroll.verticalScrollBar().setValue(scroll_pos)
+            else:
+                self.scroll.verticalScrollBar().setValue(0)
 
     # ---- actions ------------------------------------------------------------
 
@@ -705,6 +737,33 @@ class MainWindow(QMainWindow):
             "Установка датчика",
             str(result.get("message") or "Не удалось установить датчик."),
         )
+
+    def _on_edit_note(self, player_id: str) -> None:
+        pid = str(player_id or "")
+        view = next((item for item in self._views if item.get("id") == pid), None)
+        name = str((view or {}).get("full_name") or (view or {}).get("name") or "")
+        dialog = NoteDialog(name, pid, self.notes.get(pid), self)
+        if not dialog.exec():
+            return
+        text = "" if dialog.was_deleted() else dialog.note_text()
+        self._apply_note(pid, text, name)
+
+    def _apply_note(self, player_id: str, text: Any, name: str = "") -> bool:
+        """Save or (for empty text) delete a local note and refresh the cards."""
+        pid = str(player_id or "")
+        try:
+            changed = self.notes.set_note(pid, text, name)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self,
+                "Заметка об игроке",
+                f"Не удалось сохранить заметку.\n\n{exc}",
+            )
+            return False
+        if changed:
+            self._last_key = None
+            self.refresh()
+        return bool(changed)
 
     def _on_refresh(self) -> None:
         self.core.force_refresh()

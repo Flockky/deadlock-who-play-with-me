@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -175,7 +178,7 @@ def wait_until(predicate, timeout: float = 4.0) -> bool:
     return bool(predicate())
 
 
-def make_window(roster: dict | None = None):
+def make_window(roster: dict | None = None, notes=None):
     """Build a shown MainWindow on demo data (or on a custom roster)."""
     from app.core import Core
     from app.demo import DemoService, build_demo_core
@@ -194,12 +197,27 @@ def make_window(roster: dict | None = None):
         assert core.handle_roster(roster)
         demo = False
     assert wait_until(lambda: core.snapshot()["status"] in ("ok", "none"))
-    window = MainWindow(core, demo=demo)
+    window = MainWindow(core, demo=demo, notes=notes)
     window.resize(980, 900)
     window.show()
     if app is not None:
         app.processEvents()
     return window
+
+
+def roster_with(players: list[tuple[str, str, str, bool]]) -> dict:
+    """Roster helper: (id, name, side, party)."""
+    items = [{"id": "100000001", "n": "Me", "side": "TeamFriendly", "party": False, "local": True}]
+    for pid, name, side, party in players:
+        items.append({"id": pid, "n": name, "side": side, "party": party, "local": False})
+    return {
+        "v": 1,
+        "active": True,
+        "me": "100000001",
+        "localName": "Me",
+        "localSide": "TeamFriendly",
+        "players": items,
+    }
 
 
 def close_window(window) -> None:
@@ -340,6 +358,301 @@ class TwoColumnLayoutTests(unittest.TestCase):
             self.assertEqual(window._column_count[""].text(), "\u00b7 1")
             self.assertTrue(window._column_empty[""].isHidden())
             self.assertEqual(window.findChild(QLabel, "ColTitleUnknown").text(), "КОМАНДА НЕИЗВЕСТНА")
+        finally:
+            window._closing = True
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class NoteCardTests(unittest.TestCase):
+    def test_card_shows_note_preview_and_emits_note_signal(self) -> None:
+        from app.ui.widgets import PlayerCard
+
+        view = {
+            "id": "42",
+            "name": "Friend",
+            "side": "with",
+            "hero_line": "Haze \u00b7 3/1/5",
+            "phrase": "Победил с вами",
+            "tone": "good",
+            "counts": "2 вместе \u00b7 50%",
+            "when": "Ranked \u00b7 20.12 10:00",
+            "total": 2,
+            "expandable": True,
+            "link_text": "Все 2 матча \u25be",
+            "note": "Хороший тиммейт, играет на Haze",
+        }
+        card = PlayerCard(view)
+        self.assertEqual(card.note, "Хороший тиммейт, играет на Haze")
+        self.assertFalse(card._note_label.isHidden())
+        self.assertIn("Хороший тиммейт", card._note_label.text())
+        self.assertEqual(card._note_label.toolTip(), "Хороший тиммейт, играет на Haze")
+        self.assertEqual(card._note_btn.text(), "Заметка \u2713")
+        self.assertEqual(card._note_btn.property("has_note"), "true")
+
+        note_ids: list[str] = []
+        expand_ids: list[str] = []
+        card.note_clicked.connect(note_ids.append)
+        card.clicked.connect(expand_ids.append)
+        card._note_btn.click()
+        self.assertEqual(note_ids, ["42"])
+        self.assertEqual(expand_ids, [], "note button must not expand the card")
+
+        card.set_note("")
+        self.assertEqual(card.note, "")
+        self.assertTrue(card._note_label.isHidden())
+        self.assertEqual(card._note_btn.text(), "Заметка")
+        self.assertEqual(card._note_btn.property("has_note"), "false")
+
+    def test_no_note_hides_preview(self) -> None:
+        from app.ui.widgets import PlayerCard
+
+        card = PlayerCard({"id": "1", "name": "X", "side": "vs", "total": 0})
+        self.assertTrue(card._note_label.isHidden())
+        self.assertEqual(card._note_btn.text(), "Заметка")
+        self.assertEqual(card._note_btn.property("has_note"), "false")
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class NoteDialogTests(unittest.TestCase):
+    def test_editor_saves_trimmed_text_and_caps_length(self) -> None:
+        from app.ui.note_dialog import NoteDialog
+
+        dialog = NoteDialog("AllyOne", "100000003")
+        self.assertEqual(dialog.windowTitle(), "Заметка об игроке")
+        self.assertEqual(dialog.note_text(), "")
+        self.assertEqual(dialog.counter.text(), "0 / 1000")
+        self.assertTrue(dialog.delete_btn.isHidden(), "delete is unavailable when there is no note yet")
+        self.assertIn("AllyOne", dialog.findChild(type(dialog.counter), "DialogWho").text())
+
+        dialog.edit.setPlainText("  Первая заметка  ")
+        self.assertEqual(dialog.note_text(), "Первая заметка")
+        dialog.edit.setPlainText("я" * 1200)
+        self.assertEqual(len(dialog.edit.toPlainText()), 1000)
+        self.assertEqual(dialog.counter.text(), "1000 / 1000")
+
+        dialog.edit.setPlainText("Черновик")
+        dialog.save_btn.click()
+        self.assertEqual(dialog.result(), 1)
+        self.assertFalse(dialog.was_deleted())
+        self.assertEqual(dialog.note_text(), "Черновик")
+
+    def test_existing_note_can_be_edited_or_deleted(self) -> None:
+        from app.ui.note_dialog import NoteDialog
+
+        dialog = NoteDialog("Enemy", "100000007", "Старая заметка")
+        self.assertEqual(dialog.edit.toPlainText(), "Старая заметка")
+        self.assertFalse(dialog.delete_btn.isHidden())
+        dialog.edit.setPlainText("Новая заметка")
+        dialog.save_btn.click()
+        self.assertEqual(dialog.note_text(), "Новая заметка")
+        self.assertFalse(dialog.was_deleted())
+
+        dialog2 = NoteDialog("Enemy", "100000007", "Старая заметка")
+        dialog2.delete_btn.click()
+        self.assertEqual(dialog2.result(), 1)
+        self.assertTrue(dialog2.was_deleted())
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class AllPlayersAndNotesTests(unittest.TestCase):
+    def test_all_players_shown_sorted_with_zero_game_cards(self) -> None:
+        roster = roster_with([
+            ("100000002", "PartyPal", "TeamFriendly", True),
+            ("100000099", "Newbie", "TeamFriendly", False),
+            ("100000005", "AllyThree", "TeamFriendly", False),
+            ("100000012", "EnemySix", "TeamEnemy", False),
+            ("100000077", "EnemyNew", "TeamEnemy", False),
+        ])
+        window = make_window(roster)
+        self.addCleanup(close_window, window)
+        try:
+            from app.ui.main_window import PAGE_RESULTS
+
+            self.assertEqual(window.stack.currentIndex(), PAGE_RESULTS)
+            self.assertEqual(column_ids(window, "with"), ["100000005", "100000099"])
+            self.assertEqual(column_ids(window, "vs"), ["100000012", "100000077"])
+            self.assertTrue(all("100000002" not in ids for ids in [
+                column_ids(window, "with"), column_ids(window, "vs"), column_ids(window, ""),
+            ]))
+            zero = window._cards["100000099"]
+            self.assertEqual(zero.note, "")
+            self.assertEqual(zero._link.text(), "")
+            zero_view = next(v for v in window._views if v["id"] == "100000099")
+            self.assertEqual(zero_view["total"], 0)
+            self.assertEqual(zero_view["phrase"], "Общих матчей нет")
+            self.assertEqual(window._column_count["with"].text(), "\u00b7 2")
+            self.assertEqual(window._column_count["vs"].text(), "\u00b7 2")
+        finally:
+            window._closing = True
+
+    def test_none_history_still_shows_all_players_for_notes(self) -> None:
+        roster = roster_with([
+            ("100000099", "Newbie", "TeamFriendly", False),
+            ("100000077", "EnemyNew", "TeamEnemy", False),
+        ])
+        window = make_window(roster)
+        self.addCleanup(close_window, window)
+        try:
+            from app.ui.main_window import PAGE_RESULTS
+
+            self.assertEqual(window.stack.currentIndex(), PAGE_RESULTS)
+            self.assertEqual(column_ids(window, "with"), ["100000099"])
+            self.assertEqual(column_ids(window, "vs"), ["100000077"])
+        finally:
+            window._closing = True
+
+    def test_empty_page_only_when_everyone_else_is_party(self) -> None:
+        roster = roster_with([("100000002", "PartyPal", "TeamFriendly", True)])
+        window = make_window(roster)
+        self.addCleanup(close_window, window)
+        try:
+            from app.ui.main_window import PAGE_EMPTY
+
+            self.assertEqual(window.stack.currentIndex(), PAGE_EMPTY)
+            self.assertIn("\u043f\u0430\u0442\u0438", window._empty_title.text())
+            self.assertEqual(window._cards, {})
+        finally:
+            window._closing = True
+
+    def test_note_is_shown_edited_and_deleted_on_the_card(self) -> None:
+        from app.notes import NotesStore
+
+        store = NotesStore(None)
+        store.set_note("100000077", "Снайпер, играет на Wraith", "EnemyNew")
+        roster = roster_with([
+            ("100000005", "AllyThree", "TeamFriendly", False),
+            ("100000077", "EnemyNew", "TeamEnemy", False),
+        ])
+        window = make_window(roster, notes=store)
+        self.addCleanup(close_window, window)
+        try:
+            card = window._cards["100000077"]
+            self.assertEqual(card.note, "Снайпер, играет на Wraith")
+            self.assertIn("Снайпер", card._note_label.text())
+            self.assertEqual(card._note_btn.text(), "Заметка \u2713")
+            self.assertFalse(card._note_label.isHidden())
+
+            self.assertTrue(window._apply_note("100000077", "Новая заметка", "EnemyNew"))
+            self.assertEqual(store.get("100000077"), "Новая заметка")
+            card2 = window._cards["100000077"]
+            self.assertIn("Новая заметка", card2._note_label.text())
+            self.assertEqual(card2.note, "Новая заметка")
+
+            self.assertTrue(window._apply_note("100000077", "", "EnemyNew"))
+            self.assertFalse(store.has("100000077"))
+            card3 = window._cards["100000077"]
+            self.assertTrue(card3._note_label.isHidden())
+            self.assertEqual(card3._note_btn.text(), "Заметка")
+            self.assertEqual(card3.note, "")
+        finally:
+            window._closing = True
+
+    def test_note_button_opens_dialog_and_saves(self) -> None:
+        from app.notes import NotesStore
+
+        store = NotesStore(None)
+        roster = roster_with([("100000099", "Newbie", "TeamEnemy", False)])
+        window = make_window(roster, notes=store)
+        self.addCleanup(close_window, window)
+        try:
+            created: list[tuple] = []
+
+            class FakeDialog:
+                def __init__(self, name: str, pid: str, note: str, parent=None) -> None:
+                    created.append((name, pid, note))
+                    self._text = "Заметка из диалога"
+                    self._deleted = False
+
+                def exec(self) -> int:
+                    return 1
+
+                def was_deleted(self) -> bool:
+                    return self._deleted
+
+                def note_text(self) -> str:
+                    return self._text
+
+            with mock.patch("app.ui.main_window.NoteDialog", FakeDialog):
+                window._cards["100000099"]._note_btn.click()
+            self.assertEqual(created, [("Newbie", "100000099", "")])
+            self.assertEqual(store.get("100000099"), "Заметка из диалога")
+            self.assertIn("Заметка из диалога", window._cards["100000099"]._note_label.text())
+            self.assertEqual(window._expanded, set())
+
+            class DeleteDialog(FakeDialog):
+                def __init__(self, *args, **kwargs) -> None:
+                    super().__init__(*args, **kwargs)
+                    self._deleted = True
+
+                def exec(self) -> int:
+                    return 1
+
+            with mock.patch("app.ui.main_window.NoteDialog", DeleteDialog):
+                window._cards["100000099"]._note_btn.click()
+            self.assertFalse(store.has("100000099"))
+            self.assertTrue(window._cards["100000099"]._note_label.isHidden())
+        finally:
+            window._closing = True
+
+    def test_note_survives_reload_and_appears_in_next_match(self) -> None:
+        from app.notes import NotesStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "notes.json"
+            roster1 = roster_with([("100000005", "AllyThree", "TeamFriendly", False)])
+            window1 = make_window(roster1, notes=NotesStore(path))
+            self.addCleanup(close_window, window1)
+            try:
+                self.assertTrue(window1._apply_note("100000005", "Хороший тиммейт", "AllyThree"))
+            finally:
+                window1._closing = True
+            self.assertEqual(NotesStore(path).get("100000005"), "Хороший тиммейт")
+
+            # Next match: the same player is now an enemy; a fresh store reads the file.
+            roster2 = roster_with([("100000005", "AllyThree", "TeamEnemy", False)])
+            window2 = make_window(roster2, notes=NotesStore(path))
+            self.addCleanup(close_window, window2)
+            try:
+                card = window2._cards["100000005"]
+                self.assertEqual(card.note, "Хороший тиммейт")
+                self.assertIn("Хороший тиммейт", card._note_label.text())
+                self.assertEqual(card._note_btn.text(), "Заметка \u2713")
+                self.assertEqual(column_ids(window2, "vs"), ["100000005"])
+            finally:
+                window2._closing = True
+
+    def test_demo_has_sample_notes_but_does_not_use_real_store(self) -> None:
+        window = make_window()
+        self.addCleanup(close_window, window)
+        try:
+            self.assertEqual(window.notes.count(), 2)
+            self.assertIn("Seven", window._cards["100000003"].note)
+            self.assertIn("Bebop", window._cards["100000011"].note)
+        finally:
+            window._closing = True
+
+    def test_real_click_on_note_button_does_not_expand_the_card(self) -> None:
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window = make_window()
+        self.addCleanup(close_window, window)
+        try:
+            card = window._cards["100000003"]
+            self.assertTrue(card._expandable)
+
+            class RejectDialog:
+                def __init__(self, *args, **kwargs) -> None:
+                    self.args = args
+
+                def exec(self) -> int:
+                    return 0
+
+            with mock.patch("app.ui.main_window.NoteDialog", RejectDialog):
+                QTest.mouseClick(card._note_btn, Qt.MouseButton.LeftButton)
+            self.assertEqual(window._expanded, set())
+            self.assertFalse(window._cards["100000003"].is_expanded())
+            self.assertEqual(window._cards["100000003"].note, "Токсичный в чате, но хорошо играет на Seven.")
         finally:
             window._closing = True
 

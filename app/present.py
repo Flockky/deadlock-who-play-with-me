@@ -235,6 +235,73 @@ def visible_views(snapshot: dict[str, Any], visible_entries: Any) -> list[dict[s
     return [entry_view(entry, live.get(str(entry.get("id"))), local_side) for entry in visible_entries or []]
 
 
+def all_player_views(snapshot: dict[str, Any], visible_entries: Any) -> list[dict[str, Any]]:
+    """Build card views for every current-match player except the local player and party.
+
+    History entries are merged in by account id; players with no shared matches
+    still get a card (``total == 0``) so a note can be written about them.
+    Cards are ordered by shared match count descending, then by name.
+    """
+    players = snapshot.get("players") or []
+    me = str(snapshot.get("me") or "")
+    live: dict[str, dict[str, Any]] = {}
+    for player in players:
+        if not isinstance(player, dict):
+            continue
+        pid = str(player.get("id") or "")
+        if pid and pid not in live:
+            live[pid] = player
+
+    entries_by_id: dict[str, dict[str, Any]] = {}
+    ordered_entries: list[dict[str, Any]] = []
+    for entry in visible_entries or []:
+        if not isinstance(entry, dict):
+            continue
+        pid = str(entry.get("id") or "")
+        if not pid or pid == me or pid in entries_by_id:
+            continue
+        entries_by_id[pid] = entry
+        ordered_entries.append(entry)
+
+    local_side = str(snapshot.get("local_side") or "TeamFriendly")
+    views: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(entry: dict[str, Any], live_player: dict[str, Any] | None) -> None:
+        pid = str(entry.get("id") or "")
+        if not pid or pid in seen:
+            return
+        seen.add(pid)
+        view = entry_view(entry, live_player, local_side)
+        if view["total"] == 0:
+            view["phrase"] = "Общих матчей нет"
+            view["tone"] = "neutral"
+            view["counts"] = ""
+        views.append(view)
+
+    for pid, player in live.items():
+        if pid == me or player.get("party"):
+            continue
+        entry = entries_by_id.get(pid) or {"id": pid, "n": str(player.get("n") or ""), "m": 0, "e": 0}
+        add(entry, player)
+    for entry in ordered_entries:
+        pid = str(entry.get("id") or "")
+        if pid in seen:
+            continue
+        player = live.get(pid)
+        if player is not None and (pid == me or player.get("party")):
+            continue
+        add(entry, player)
+
+    views.sort(
+        key=lambda view: (
+            -int(view.get("total") or 0),
+            str(view.get("full_name") or view.get("name") or "").casefold(),
+        )
+    )
+    return views
+
+
 # ---- profile card (recent shared matches) ----------------------------------
 
 

@@ -44,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     from . import config
+    from .notes import NotesStore
 
     if args.port:
         config.BRIDGE_PORT = int(args.port)
@@ -63,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     server = None
     https_server = None
     demo = bool(args.demo)
+    notes = None if demo else NotesStore(config.data_dir() / "notes.json")
     if demo:
         from .demo import build_demo_core
 
@@ -119,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
                     "и перезапустите приложение.",
                 )
 
-    window = MainWindow(core, server=https_server or server, demo=demo)
+    window = MainWindow(core, server=https_server or server, demo=demo, notes=notes)
     if server is not None:
         app.aboutToQuit.connect(server.stop)
     if https_server is not None:

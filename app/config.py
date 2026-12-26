@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "Deadlock Teammates"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # Local bridge between the in-game sensor mod and this app (localhost only).
 BRIDGE_HOST = "127.0.0.1"
@@ -33,6 +33,9 @@ ROSTER_MAX = 15
 # How many shared matches one player card can expand into. The API lists are
 # usually much shorter; the cap only protects the UI and the metadata request.
 PROFILE_MAX_ROWS = 50
+
+# Maximum length of a local player note, characters.
+NOTE_MAX_LEN = 1000
 
 STATS_PREFIX = "who_stats_v3_"
 META_PREFIX = "who_meta_v1_"

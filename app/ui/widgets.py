@@ -7,7 +7,7 @@ from PySide6.QtCore import QEvent, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from ..present import profile_counts, profile_row
+from ..present import profile_counts, profile_row, short
 from . import theme
 
 
@@ -95,13 +95,15 @@ def counts_for_wrap(text: str) -> str:
 
 
 class PlayerCard(QFrame):
-    """One familiar player row. Clicking it expands all shared matches."""
+    """One player row. Clicking it expands all shared matches; the note button edits a local note."""
 
     clicked = Signal(str)
+    note_clicked = Signal(str)
 
     def __init__(self, view: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.player_id = str(view.get("id") or "")
+        self.note = ""
         self._expandable = bool(view.get("expandable"))
         self._link_text = str(view.get("link_text") or "")
         self._details: MatchListWidget | None = None
@@ -190,21 +192,60 @@ class PlayerCard(QFrame):
                 line2.addWidget(counts, 1)
             text.addLayout(line2)
 
-        # Line 3: mode + local time of the last shared match + expand link.
+        # Local note preview (hidden when the player has no note).
+        self._note_label = QLabel("")
+        self._note_label.setObjectName("CardNote")
+        self._note_label.setWordWrap(True)
+        self._note_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._note_label.hide()
+        text.addWidget(self._note_label)
+
+        # Line 3: mode + local time of the last shared match + note button + expand link.
         line3 = QHBoxLayout()
-        line3.setSpacing(10)
+        line3.setSpacing(8)
         when = ElidedLabel(str(view.get("when") or ""))
         when.setObjectName("CardWhen")
         line3.addWidget(when, 1)
+        self._note_btn = QPushButton("Заметка")
+        self._note_btn.setObjectName("NoteButton")
+        self._note_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._note_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._note_btn.clicked.connect(self._emit_note_clicked)
+        line3.addWidget(self._note_btn, 0)
         self._link = QLabel(self._link_text)
         self._link.setObjectName("CardLink" if self._expandable else "CardLinkStatic")
         line3.addWidget(self._link, 0)
         text.addLayout(line3)
 
+        self._apply_note(str(view.get("note") or ""))
+
         self._details_host = QVBoxLayout()
         self._details_host.setContentsMargins(0, 0, 0, 0)
         self._details_host.setSpacing(0)
         outer.addLayout(self._details_host)
+
+    def _emit_note_clicked(self, _checked: bool = False) -> None:
+        self.note_clicked.emit(self.player_id)
+
+    def _apply_note(self, note: str) -> None:
+        self.note = str(note or "").strip()
+        if self.note:
+            self._note_label.setText("Заметка: " + short(self.note, 180))
+            self._note_label.setToolTip(self.note)
+            self._note_label.show()
+            self._note_btn.setText("Заметка \u2713")
+            self._note_btn.setToolTip("Изменить или удалить заметку об игроке")
+        else:
+            self._note_label.clear()
+            self._note_label.setToolTip("")
+            self._note_label.hide()
+            self._note_btn.setText("Заметка")
+            self._note_btn.setToolTip("Добавить заметку об игроке (хранится локально)")
+        self._note_btn.setProperty("has_note", "true" if self.note else "false")
+        repolish(self._note_btn)
+
+    def set_note(self, note: str) -> None:
+        self._apply_note(note)
 
     def attach_details(self, details: "MatchListWidget") -> None:
         self._details = details
