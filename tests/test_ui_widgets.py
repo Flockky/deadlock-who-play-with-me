@@ -657,5 +657,224 @@ class AllPlayersAndNotesTests(unittest.TestCase):
             window._closing = True
 
 
+def team_column_ids(window, side: str) -> list[str]:
+    layout = window.team_page._column_layouts[side]
+    ids: list[str] = []
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if widget is not None and hasattr(widget, "player_id"):
+            ids.append(widget.player_id)
+    return ids
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class TeamTabTests(unittest.TestCase):
+    def test_tabs_are_separate_and_team_tab_shows_both_teams(self) -> None:
+        from app.ui.main_window import PAGE_RESULTS
+
+        window = make_window()
+        self.addCleanup(close_window, window)
+        try:
+            self.assertEqual(window._active_tab, "familiar")
+            self.assertEqual(window.tab_stack.currentIndex(), 0)
+            self.assertEqual(window.stack.currentIndex(), PAGE_RESULTS)
+            familiar_ids = set(column_ids(window, "with")) | set(column_ids(window, "vs"))
+            self.assertEqual(len(familiar_ids), 10)
+            self.assertNotIn("100000001", familiar_ids)
+            self.assertNotIn("100000002", familiar_ids)
+
+            window._tab_buttons["team"].click()
+            self.assertEqual(window._active_tab, "team")
+            self.assertEqual(window.tab_stack.currentIndex(), 1)
+            self.assertTrue(window._tab_buttons["team"].isChecked())
+            self.assertFalse(window._tab_buttons["familiar"].isChecked())
+            self.assertTrue(
+                wait_until(lambda: len(window._team_stats) == 12 and not window._team_loading)
+            )
+
+            self.assertEqual(len(window.team_page.cards), 12)
+            self.assertEqual(
+                team_column_ids(window, "with"),
+                ["100000001", "100000002", "100000006", "100000003", "100000005", "100000004"],
+            )
+            self.assertEqual(
+                team_column_ids(window, "vs"),
+                ["100000011", "100000010", "100000007", "100000012", "100000009", "100000008"],
+            )
+            self.assertEqual(window.team_page._column_count["with"].text(), "\u00b7 6")
+            self.assertEqual(window.team_page._column_count["vs"].text(), "\u00b7 6")
+            self.assertTrue(window.team_page._unknown_widget.isHidden())
+            self.assertEqual(window.count_badge.text(), "12")
+            self.assertTrue(window._legend_with.isHidden())
+            self.assertTrue(window._legend_vs.isHidden())
+            self.assertEqual(window._strip_info.text(), "Статистика команд")
+
+            # The shared-history tab is untouched: same cards, no me/party.
+            self.assertEqual(
+                set(window._cards),
+                familiar_ids,
+            )
+            self.assertEqual(window.stack.currentIndex(), PAGE_RESULTS)
+
+            me_card = window.team_page.cards["100000001"]
+            self.assertTrue(me_card.local)
+            self.assertFalse(me_card._content.isHidden())
+            self.assertIn("Сезон:", me_card._season_label.text())
+            self.assertIn("Последние 10:", me_card._last10_label.text())
+            self.assertIn("Всего игр:", me_card._total_label.text())
+            self.assertNotEqual(me_card._rank_label.text(), "\u2014")
+            self.assertIn("Парирование:", me_card._recent_label.text())
+            self.assertIn("Хэдшоты:", me_card._recent_label.text())
+            self.assertTrue(me_card.hero_rows)
+            self.assertTrue(any(row.items_label is not None for row in me_card.hero_rows))
+
+            party_card = window.team_page.cards["100000002"]
+            self.assertTrue(party_card.party)
+
+            # Switching back restores the familiar strip and badge.
+            window._tab_buttons["familiar"].click()
+            self.assertEqual(window._active_tab, "familiar")
+            self.assertEqual(window.tab_stack.currentIndex(), 0)
+            self.assertEqual(window.count_badge.text(), "10")
+            self.assertFalse(window._legend_with.isHidden())
+            self.assertFalse(window._legend_vs.isHidden())
+        finally:
+            window._closing = True
+
+    def test_team_tab_heroes_expand_and_collapse(self) -> None:
+        from app.demo import demo_team_stats
+        from app.ui.team_tab import TeamStatsCard, TEAM_HEROES_PREVIEW
+
+        stats = demo_team_stats("100000001")
+        self.assertGreater(len(stats["heroes"]), TEAM_HEROES_PREVIEW)
+        card = TeamStatsCard({"id": "100000001", "name": "Me", "side": "with", "local": True})
+        card.set_result(stats)
+        self.assertEqual(len(card.hero_rows), len(stats["heroes"]))
+        visible = [row for row in card.hero_rows if not row.isHidden()]
+        self.assertEqual(len(visible), TEAM_HEROES_PREVIEW)
+        self.assertFalse(card._more_btn.isHidden())
+        self.assertIn(f"Все герои ({len(card.hero_rows)})", card._more_btn.text())
+
+        card._more_btn.click()
+        self.assertEqual(len([row for row in card.hero_rows if not row.isHidden()]), len(card.hero_rows))
+        self.assertIn("Свернуть", card._more_btn.text())
+
+        card._more_btn.click()
+        self.assertEqual(len([row for row in card.hero_rows if not row.isHidden()]), TEAM_HEROES_PREVIEW)
+
+    def test_team_tab_errors_are_cached_and_force_refresh_retries(self) -> None:
+        roster = roster_with([
+            ("100000005", "AllyThree", "TeamFriendly", False),
+            ("100000007", "EnemyOne", "TeamEnemy", False),
+        ])
+        window = make_window(roster)
+        self.addCleanup(close_window, window)
+        try:
+            calls: list[tuple[str, bool]] = []
+
+            def fake_request(pid, callback, force=False):
+                calls.append((pid, bool(force)))
+                callback(None, "http 500")
+
+            window.core.request_team_stats = fake_request
+            window._tab_buttons["team"].click()
+            self.assertEqual(sorted(pid for pid, _ in calls), ["100000001", "100000005", "100000007"])
+            for card in window.team_page.cards.values():
+                self.assertIn("Статистика недоступна", card._status_label.text())
+                self.assertTrue(card._content.isHidden())
+
+            # Errors are remembered: a normal refresh does not hammer the API.
+            calls.clear()
+            window._ensure_team_tab()
+            self.assertEqual(calls, [])
+
+            # Force refresh retries every player.
+            window._ensure_team_tab(force=True)
+            self.assertEqual(sorted(pid for pid, _ in calls), ["100000001", "100000005", "100000007"])
+            self.assertTrue(all(force for _, force in calls))
+
+            # A late success replaces the error state.
+            from app.demo import demo_team_stats
+
+            window._on_team_ready("100000005", demo_team_stats("100000005"), None)
+            card = window.team_page.cards["100000005"]
+            self.assertFalse(card._content.isHidden())
+            self.assertTrue(card._status_label.isHidden())
+            self.assertNotIn("100000005", window._team_errors)
+        finally:
+            window._closing = True
+
+    def test_team_tab_rebuilds_on_roster_change(self) -> None:
+        roster = roster_with([
+            ("100000005", "AllyThree", "TeamFriendly", False),
+            ("100000007", "EnemyOne", "TeamEnemy", False),
+        ])
+        window = make_window(roster)
+        self.addCleanup(close_window, window)
+        try:
+            window._tab_buttons["team"].click()
+            self.assertTrue(
+                wait_until(lambda: len(window._team_stats) == 3 and not window._team_loading)
+            )
+            self.assertEqual(sorted(window.team_page.cards), ["100000001", "100000005", "100000007"])
+
+            new_roster = roster_with([
+                ("100000006", "AllyFour", "TeamFriendly", False),
+                ("100000008", "EnemyTwo", "TeamEnemy", False),
+            ])
+            self.assertTrue(window.core.handle_roster(new_roster))
+            window.refresh()
+            self.assertTrue(
+                wait_until(
+                    lambda: sorted(window.team_page.cards) == ["100000001", "100000006", "100000008"]
+                    and len(window._team_stats) == 3
+                    and not window._team_loading
+                )
+            )
+            self.assertEqual(team_column_ids(window, "with"), ["100000001", "100000006"])
+            self.assertEqual(team_column_ids(window, "vs"), ["100000008"])
+            self.assertNotIn("100000005", window._team_stats)
+        finally:
+            window._closing = True
+
+    def test_team_tab_waiting_and_unknown_side(self) -> None:
+        from app.core import Core
+        from app.demo import DemoService
+        from app.ui.main_window import MainWindow
+
+        core = Core(DemoService())
+        window = MainWindow(core, demo=False)
+        self.addCleanup(close_window, window)
+        try:
+            window._tab_buttons["team"].click()
+            self.assertEqual(window.team_page.cards, {})
+            self.assertTrue(window.team_page.scroll.isHidden())
+            self.assertFalse(window.team_page._empty_label.isHidden())
+            self.assertIn("Датчик не найден", window.team_page._empty_label.text())
+            core.handle_hello()
+            window._team_roster_key = None
+            window.refresh()
+            self.assertIn("Ожидание матча", window.team_page._empty_label.text())
+        finally:
+            window._closing = True
+
+        roster = roster_with([
+            ("100000005", "AllyThree", "TeamFriendly", False),
+            ("100000009", "UnknownSide", "", False),
+        ])
+        window2 = make_window(roster)
+        self.addCleanup(close_window, window2)
+        try:
+            window2._tab_buttons["team"].click()
+            self.assertTrue(
+                wait_until(lambda: len(window2._team_stats) == 3 and not window2._team_loading)
+            )
+            self.assertFalse(window2.team_page._unknown_widget.isHidden())
+            self.assertEqual(team_column_ids(window2, ""), ["100000009"])
+            self.assertEqual(window2.team_page._column_count[""].text(), "\u00b7 1")
+        finally:
+            window2._closing = True
+
+
 if __name__ == "__main__":
     unittest.main()

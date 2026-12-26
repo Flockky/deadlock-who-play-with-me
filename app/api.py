@@ -161,6 +161,7 @@ class DeadlockAPI:
         self.modes = tuple(modes)
         self._heroes_lock = threading.Lock()
         self._meta_lock = threading.Lock()
+        self._assets_lock = threading.Lock()
 
     def _get(self, url: str, timeout: float = 15.0) -> Any:
         return self._http_get(url, timeout)
@@ -188,6 +189,130 @@ class DeadlockAPI:
                 self.cache.write(config.HERO_KEY, mapping, save=False)
                 self.cache.save()
             return mapping
+
+    # ---- team stats assets (ranks, items, ranked seasons) -------------------
+
+    def load_ranks_asset(self) -> dict[str, str]:
+        """Map rank tier number (as a string) to its display name."""
+        cached = self.cache.read(config.RANKS_KEY, config.RANKS_TTL)
+        if isinstance(cached, dict):
+            return cached
+        with self._assets_lock:
+            cached = self.cache.read(config.RANKS_KEY, config.RANKS_TTL)
+            if isinstance(cached, dict):
+                return cached
+            try:
+                raw = self._get(config.RANKS_API, 10.0)
+            except ApiError:
+                return {}
+            mapping: dict[str, str] = {}
+            if isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, dict) and item.get("tier") is not None:
+                        mapping[str(item.get("tier"))] = str(item.get("name") or "")
+            if mapping:
+                self.cache.write(config.RANKS_KEY, mapping, save=False)
+                self.cache.save()
+            return mapping
+
+    def load_items(self) -> dict[str, dict[str, Any]]:
+        """Shopable upgrade items only: id -> {name, slot, cost}."""
+        cached = self.cache.read(config.ITEMS_KEY, config.ITEMS_TTL)
+        if isinstance(cached, dict):
+            return cached
+        with self._assets_lock:
+            cached = self.cache.read(config.ITEMS_KEY, config.ITEMS_TTL)
+            if isinstance(cached, dict):
+                return cached
+            try:
+                raw = self._get(config.ITEMS_API, 20.0)
+            except ApiError:
+                return {}
+            mapping: dict[str, dict[str, Any]] = {}
+            if isinstance(raw, list):
+                for item in raw:
+                    if not isinstance(item, dict) or item.get("id") is None:
+                        continue
+                    if item.get("type") != "upgrade" or item.get("shopable") is False:
+                        continue
+                    mapping[str(item.get("id"))] = {
+                        "name": str(item.get("name") or ""),
+                        "slot": str(item.get("item_slot_type") or ""),
+                        "cost": to_int(item.get("cost"), 0),
+                    }
+            if mapping:
+                self.cache.write(config.ITEMS_KEY, mapping, save=False)
+                self.cache.save()
+            return mapping
+
+    def load_seasons(self) -> list[dict[str, Any]]:
+        """Ranked season definitions (intervals in unix seconds)."""
+        cached = self.cache.read(config.SEASONS_KEY, config.SEASONS_TTL)
+        if isinstance(cached, list):
+            return cached
+        with self._assets_lock:
+            cached = self.cache.read(config.SEASONS_KEY, config.SEASONS_TTL)
+            if isinstance(cached, list):
+                return cached
+            try:
+                raw = self._get(config.SEASONS_API, 10.0)
+            except ApiError:
+                return []
+            seasons = [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+            if seasons:
+                self.cache.write(config.SEASONS_KEY, seasons, save=False)
+                self.cache.save()
+            return seasons
+
+    # ---- team stats player endpoints ---------------------------------------
+
+    def load_ranks(self, account_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Batch rank lookup: account id -> {badge, rank, subrank}."""
+        ids = [str(pid) for pid in account_ids if str(pid or "")]
+        if not ids:
+            return {}
+        url = f"{self.api_base}rank?account_ids={','.join(ids)}"
+        rows = self._get(url, 15.0)
+        out: dict[str, dict[str, Any]] = {}
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict) or row.get("account_id") is None:
+                    continue
+                out[str(row.get("account_id"))] = {
+                    "badge": to_int(row.get("badge"), 0),
+                    "rank": to_int(row.get("rank"), 0),
+                    "subrank": to_int(row.get("subrank"), 0),
+                }
+        return out
+
+    def load_match_history(self, account_id: str) -> list[dict[str, Any]]:
+        url = f"{self.api_base}{account_id}/match-history"
+        rows = self._get(url, 30.0)
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    def load_hero_stats(self, account_ids: list[str], season_start: int = 0) -> list[dict[str, Any]]:
+        ids = [str(pid) for pid in account_ids if str(pid or "")]
+        if not ids:
+            return []
+        url = (
+            f"{self.api_base}hero-stats?account_ids={','.join(ids)}"
+            "&match_mode=ranked,unranked&game_mode=normal"
+        )
+        if int(season_start or 0) > 0:
+            url += f"&min_unix_timestamp={int(season_start)}"
+        rows = self._get(url, 30.0)
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    def load_recent_metadata(self, account_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Recent matches of one player with final stats and item purchases."""
+        url = (
+            f"{self.match_api}metadata?account_ids={account_id}"
+            "&only_filtered_players=true&include_player_items=true"
+            "&include_player_final_stats=true&order_by=start_time"
+            f"&order_direction=desc&limit={int(limit)}"
+        )
+        rows = self._get(url, 30.0)
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     # ---- mate/enemy stats --------------------------------------------------
 

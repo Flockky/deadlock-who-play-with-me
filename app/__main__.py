@@ -75,10 +75,12 @@ def main(argv: list[str] | None = None) -> int:
         from .core import Core
         from .history import HistoryService
         from .server import BridgeServer
+        from .teamstats import TeamStatsService
 
         cache = JsonCache(config.data_dir() / "cache.json")
-        service = HistoryService(DeadlockAPI(cache), cache)
-        core = Core(service)
+        api = DeadlockAPI(cache)
+        service = HistoryService(api, cache)
+        core = Core(service, team_service=TeamStatsService(api, cache))
         if not args.no_server:
             try:
                 server = BridgeServer(core, host=config.BRIDGE_HOST, port=config.BRIDGE_PORT)

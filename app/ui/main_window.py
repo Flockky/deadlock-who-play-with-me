@@ -27,6 +27,7 @@ from ..core import Core, visible_entries
 from ..notes import NotesStore
 from . import theme
 from .note_dialog import NoteDialog
+from .team_tab import TeamStatsPage
 from .widgets import MatchListWidget, PlayerCard, clear_layout, make_dot, repolish
 
 PAGE_WAITING = 0
@@ -38,7 +39,7 @@ PAGE_RESULTS = 4
 STEPS = (
     "Нажмите «Установить датчик в Deadlock» — приложение само положит датчик в игру и настроит gameinfo.gi (Deadlock должен быть закрыт).",
     "Запустите Deadlock. В матче откройте табло (Tab). Датчик прочитает имена, account id и команду игроков.",
-    "Приложение покажет всех игроков матча по убыванию числа общих игр с вами; кнопка «Заметка» сохранит заметку об игроке локально, и она появится при следующей встрече.",
+    "Приложение покажет всех игроков матча по убыванию числа общих игр с вами; кнопка «Заметка» сохранит заметку об игроке локально, и она появится при следующей встрече. На вкладке «Моя команда» — статистика обеих команд: ранг, винрейт, герои, сборки, парирование и хэдшоты.",
 )
 
 DEMO_NOTES = (
@@ -71,6 +72,7 @@ class CoreSignals(QObject):
 
     changed = Signal()
     details_ready = Signal(str, object, object)
+    team_ready = Signal(str, object, object)
 
 
 class MainWindow(QMainWindow):
@@ -107,6 +109,14 @@ class MainWindow(QMainWindow):
         self._details_loading: set[str] = set()
         self._cards: dict[str, PlayerCard] = {}
 
+        # Team stats tab: active tab, per-player loaded summaries, loading/error
+        # sets and the roster key that triggers a rebuild on a new match.
+        self._active_tab = "familiar"
+        self._team_stats: dict[str, dict[str, Any]] = {}
+        self._team_loading: set[str] = set()
+        self._team_errors: dict[str, str] = {}
+        self._team_roster_key: Any = None
+
         self.setWindowTitle("Deadlock Teammates")
         # Two side-by-side team columns need a bit more horizontal room than
         # the old single-column list.
@@ -116,6 +126,7 @@ class MainWindow(QMainWindow):
         self._signals = CoreSignals(self)
         self._signals.changed.connect(self._on_changed)
         self._signals.details_ready.connect(self._on_details_ready)
+        self._signals.team_ready.connect(self._on_team_ready)
         self.core.add_listener(self._emit_changed)
 
         self._build_ui()
@@ -151,6 +162,7 @@ class MainWindow(QMainWindow):
 
         root.addWidget(self._build_header())
         root.addWidget(self._build_strip())
+        root.addWidget(self._build_tabs())
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_waiting_page())
@@ -158,7 +170,14 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_error_page())
         self.stack.addWidget(self._build_empty_page())
         self.stack.addWidget(self._build_results_page())
-        root.addWidget(self.stack, 1)
+
+        # Two independent tabs: the familiar-players history and the team stats
+        # tab. The team tab has its own state and never touches the history cards.
+        self.team_page = TeamStatsPage()
+        self.tab_stack = QStackedWidget()
+        self.tab_stack.addWidget(self.stack)
+        self.tab_stack.addWidget(self.team_page)
+        root.addWidget(self.tab_stack, 1)
 
         root.addWidget(self._build_footer())
 
@@ -243,6 +262,47 @@ class MainWindow(QMainWindow):
         label.setObjectName(object_name)
         lay.addWidget(label)
         return box
+
+    def _build_tabs(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("TabBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(20, 6, 20, 0)
+        row.setSpacing(4)
+        self._tab_buttons: dict[str, QPushButton] = {}
+        for key, label, tip in (
+            ("familiar", "Знакомые", "Игроки, с которыми вы уже играли, и заметки о них"),
+            ("team", "Моя команда", "Статистика всех игроков матча: ваша команда и команда противника"),
+        ):
+            button = QPushButton(label)
+            button.setObjectName("TabButton")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _checked=False, k=key: self._set_active_tab(k))
+            row.addWidget(button)
+            self._tab_buttons[key] = button
+        self._tab_buttons["familiar"].setChecked(True)
+        row.addStretch(1)
+        self._tab_hint = QLabel("Сезон \u00b7 последние 10 матчей")
+        self._tab_hint.setObjectName("TabHint")
+        self._tab_hint.hide()
+        row.addWidget(self._tab_hint, 0, Qt.AlignmentFlag.AlignVCenter)
+        return bar
+
+    def _set_active_tab(self, key: str) -> None:
+        if key not in ("familiar", "team"):
+            return
+        for name, button in self._tab_buttons.items():
+            button.setChecked(name == key)
+        if self._active_tab == key:
+            return
+        self._active_tab = key
+        self.tab_stack.setCurrentIndex(0 if key == "familiar" else 1)
+        self._tab_hint.setVisible(key == "team")
+        self._last_key = None
+        self.refresh()
 
     def _build_waiting_page(self) -> QWidget:
         page = QWidget()
@@ -564,7 +624,9 @@ class MainWindow(QMainWindow):
         else:
             page = PAGE_WAITING
 
-        self.refresh_btn.setEnabled(has_roster and page in (PAGE_RESULTS, PAGE_EMPTY, PAGE_ERROR))
+        self.refresh_btn.setEnabled(
+            has_roster and (page in (PAGE_RESULTS, PAGE_EMPTY, PAGE_ERROR) or self._active_tab == "team")
+        )
         self.install_btn.setVisible(not self.demo and page == PAGE_WAITING and not online)
 
         count = len(players)
@@ -600,7 +662,10 @@ class MainWindow(QMainWindow):
         self._update_retry()
 
         updated = present.fmt_clock(snap.get("data_at"))
+        if self._active_tab == "team":
+            self._ensure_team_tab()
         key = (
+            self._active_tab,
             page,
             len(data),
             count,
@@ -630,27 +695,40 @@ class MainWindow(QMainWindow):
         prev_ids = set(self._cards)
         scroll_pos = self.scroll.verticalScrollBar().value()
         self.stack.setCurrentIndex(page)
-        self.count_badge.setText(str(len(views)) if page == PAGE_RESULTS else "")
-
-        show_legend = page == PAGE_RESULTS
-        self._legend_with.setVisible(show_legend)
-        self._legend_vs.setVisible(show_legend)
-        self._strip_info.setVisible(not show_legend)
-        info = {
-            PAGE_WAITING: "Ожидание матча",
-            PAGE_LOADING: "Проверка истории\u2026",
-            PAGE_ERROR: "История недоступна",
-            PAGE_EMPTY: "Матч просмотрен",
-            PAGE_RESULTS: "",
-        }
-        self._strip_info.setText(info.get(page, ""))
-        if page in (PAGE_RESULTS, PAGE_EMPTY):
-            right = f"Игроков в матче: {count}"
-            if updated:
-                right += f" \u00b7 Обновлено {updated}"
-            self._strip_right.setText(right)
+        if self._active_tab == "team":
+            self.count_badge.setText(str(count) if has_roster else "")
+            self._legend_with.setVisible(False)
+            self._legend_vs.setVisible(False)
+            self._strip_info.setVisible(True)
+            self._strip_info.setText("Статистика команд" if has_roster else "Ожидание матча")
+            if has_roster:
+                right = f"Игроков в матче: {count}"
+                if updated:
+                    right += f" \u00b7 Обновлено {updated}"
+                self._strip_right.setText(right)
+            else:
+                self._strip_right.setText("")
         else:
-            self._strip_right.setText("")
+            self.count_badge.setText(str(len(views)) if page == PAGE_RESULTS else "")
+            show_legend = page == PAGE_RESULTS
+            self._legend_with.setVisible(show_legend)
+            self._legend_vs.setVisible(show_legend)
+            self._strip_info.setVisible(not show_legend)
+            info = {
+                PAGE_WAITING: "Ожидание матча",
+                PAGE_LOADING: "Проверка истории\u2026",
+                PAGE_ERROR: "История недоступна",
+                PAGE_EMPTY: "Матч просмотрен",
+                PAGE_RESULTS: "",
+            }
+            self._strip_info.setText(info.get(page, ""))
+            if page in (PAGE_RESULTS, PAGE_EMPTY):
+                right = f"Игроков в матче: {count}"
+                if updated:
+                    right += f" \u00b7 Обновлено {updated}"
+                self._strip_right.setText(right)
+            else:
+                self._strip_right.setText("")
 
         if page == PAGE_RESULTS:
             for layout in self._column_layouts.values():
@@ -767,6 +845,8 @@ class MainWindow(QMainWindow):
 
     def _on_refresh(self) -> None:
         self.core.force_refresh()
+        if self._active_tab == "team":
+            self._ensure_team_tab(force=True)
 
     def _on_pin(self, checked: bool) -> None:
         self._settings["always_on_top"] = bool(checked)
@@ -823,6 +903,97 @@ class MainWindow(QMainWindow):
         self._details_cache[pid] = data
         if details is not None and pid in self._expanded:
             details.set_result(data)
+
+    # ---- team stats tab -----------------------------------------------------
+
+    def _team_roster_key_for(self, snap: dict[str, Any]) -> Any:
+        players = snap.get("players") or []
+        return (
+            str(snap.get("me") or ""),
+            str(snap.get("local_side") or "TeamFriendly"),
+            tuple(
+                sorted(
+                    (
+                        str(p.get("id") or ""),
+                        str(p.get("n") or ""),
+                        str(p.get("side") or ""),
+                        bool(p.get("party")),
+                        bool(p.get("local")),
+                    )
+                    for p in players
+                    if isinstance(p, dict)
+                )
+            ),
+        )
+
+    def _ensure_team_tab(self, force: bool = False) -> None:
+        """Rebuild the team cards on a new roster and fetch missing stats."""
+        snap = self._snap or {}
+        players = snap.get("players") or []
+        local_side = str(snap.get("local_side") or "TeamFriendly")
+        key = self._team_roster_key_for(snap)
+        if key != self._team_roster_key:
+            self._team_roster_key = key
+            self._team_stats.clear()
+            self._team_loading.clear()
+            self._team_errors.clear()
+            self.team_page.set_players(players, local_side)
+            if not players:
+                if self.demo or snap.get("sensor_online"):
+                    self.team_page.show_waiting(
+                        "Ожидание матча \u2014 статистика появится, когда датчик увидит состав."
+                    )
+                else:
+                    self.team_page.show_waiting(
+                        "Датчик не найден. Откройте вкладку «Знакомые» и установите датчик в Deadlock."
+                    )
+        for pid, card in list(self.team_page.cards.items()):
+            if not force:
+                cached = self._team_stats.get(pid)
+                if cached is not None:
+                    if card.stats is not cached:
+                        card.set_result(cached)
+                    continue
+                if pid in self._team_loading:
+                    continue
+                error = self._team_errors.get(pid)
+                if error:
+                    if card.stats is not None or card._status_label.text() != error:
+                        card.set_error(error)
+                    continue
+            self._request_team_player(pid, force=force)
+
+    def _request_team_player(self, pid: str, force: bool = False) -> None:
+        card = self.team_page.cards.get(pid)
+        if card is None or pid in self._team_loading:
+            return
+        self._team_loading.add(pid)
+        self._team_errors.pop(pid, None)
+        card.set_loading()
+        self.core.request_team_stats(
+            pid,
+            lambda data, err, player_id=pid: self._signals.team_ready.emit(player_id, data, err),
+            force=force,
+        )
+
+    def _on_team_ready(self, pid: str, data: Any, err: Any) -> None:
+        if self._closing:
+            return
+        pid = str(pid)
+        self._team_loading.discard(pid)
+        card = self.team_page.cards.get(pid)
+        if card is None:
+            return
+        if err or not isinstance(data, dict):
+            code = present.short(str(err), 22) if err else ""
+            text = f"Статистика недоступна ({code})" if code else "Статистика недоступна"
+            self._team_errors[pid] = text
+            self._team_stats.pop(pid, None)
+            card.set_error(text)
+            return
+        self._team_stats[pid] = data
+        self._team_errors.pop(pid, None)
+        card.set_result(data)
 
     # ---- shutdown -----------------------------------------------------------
 

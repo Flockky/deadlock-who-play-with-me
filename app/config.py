@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "Deadlock Teammates"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # Local bridge between the in-game sensor mod and this app (localhost only).
 BRIDGE_HOST = "127.0.0.1"
@@ -20,6 +20,9 @@ BRIDGE_HTTPS_PORT = int(os.environ.get("DT_BRIDGE_HTTPS_PORT", "27342"))
 API_BASE = "https://api.deadlock-api.com/v1/players/"
 MATCH_API = "https://api.deadlock-api.com/v1/matches/"
 ASSETS_API = "https://api.deadlock-api.com/v1/assets/heroes"
+RANKS_API = "https://api.deadlock-api.com/v1/assets/ranks"
+ITEMS_API = "https://api.deadlock-api.com/v1/assets/items"
+SEASONS_API = "https://api.deadlock-api.com/v1/assets/ranked-seasons"
 
 MODES = ("normal", "street_brawl")
 
@@ -29,6 +32,14 @@ META_TTL = 7 * 24 * 60 * 60 * 1000
 SESSION_TTL = 10 * 60 * 1000
 ROSTER_TTL = 24 * 60 * 60 * 1000
 ROSTER_MAX = 15
+
+# Team stats tab: how many recent matches are inspected for parry/headshot
+# percentages and final item builds, and how long the computed stats are cached.
+TEAM_RECENT_MATCHES = 10
+TEAM_STATS_TTL = 10 * 60 * 1000
+SEASONS_TTL = 24 * 60 * 60 * 1000
+ITEMS_TTL = 24 * 60 * 60 * 1000
+RANKS_TTL = 24 * 60 * 60 * 1000
 
 # How many shared matches one player card can expand into. The API lists are
 # usually much shorter; the cap only protects the UI and the metadata request.
@@ -42,6 +53,12 @@ META_PREFIX = "who_meta_v1_"
 SESSION_KEY = "who_session_roster_v5"
 HERO_KEY = "who_heroes_v1"
 ROSTER_PREFIX = "who_rosters_v2_"
+
+# Team stats tab cache keys.
+TEAM_STATS_PREFIX = "team_stats_v1_"
+SEASONS_KEY = "team_seasons_v1"
+ITEMS_KEY = "team_items_v1"
+RANKS_KEY = "team_ranks_v1"
 
 # Seconds without a bridge heartbeat before the sensor is treated as disconnected.
 HEARTBEAT_TIMEOUT = 8.0

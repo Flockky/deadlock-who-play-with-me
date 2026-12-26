@@ -111,8 +111,10 @@ class Core:
         service: Any,
         clock: Callable[[], float] | None = None,
         wall: Callable[[], float] | None = None,
+        team_service: Any = None,
     ) -> None:
         self.service = service
+        self.team_service = team_service or service
         self._clock = clock or time.monotonic
         self._wall = wall or time.time
         self.boot_id = uuid.uuid4().hex
@@ -367,6 +369,30 @@ class Core:
             callback(data, None)
 
         threading.Thread(target=worker, name=f"profile-{player_id}", daemon=True).start()
+
+    # ---- team stats tab -----------------------------------------------------
+
+    def request_team_stats(
+        self,
+        player_id: str,
+        callback: Callable[[dict[str, Any] | None, str | None], None],
+        force: bool = False,
+    ) -> None:
+        """Fetch the team-stats summary of one player in the background."""
+        player_id = str(player_id or "")
+        if not _is_num(player_id):
+            callback(None, "bad-id")
+            return
+
+        def worker() -> None:
+            try:
+                data = self.team_service.team_stats(player_id, force=force)
+            except Exception as exc:  # noqa: BLE001 - any failure -> error state in the card
+                callback(None, str(exc) or "error")
+                return
+            callback(data, None)
+
+        threading.Thread(target=worker, name=f"team-{player_id}", daemon=True).start()
 
     # ---- UI snapshot --------------------------------------------------------
 
